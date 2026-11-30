@@ -3,6 +3,7 @@ package com.example.data.broker
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -62,8 +63,8 @@ class IqOptionWebSocketTransport(
      * or PRACTICE account verification has completed.
      */
     suspend fun open(timeoutMillis: Long = DEFAULT_OPEN_TIMEOUT_MILLIS) {
-        check(endpoint.startsWith("wss://")) {
-            "Only secure wss:// endpoints are allowed."
+        require(isAllowedEndpoint(endpoint)) {
+            "Only the fixed IQ Option secure WebSocket endpoint is allowed."
         }
         check(!hasBeenOpened && state == State.DISCONNECTED) {
             "Transport instances are single-use; create a new instance after close or failure."
@@ -129,6 +130,7 @@ class IqOptionWebSocketTransport(
             state = State.FAILED
             socket?.cancel()
             socket = null
+            inbound.close()
             throw error
         }
     }
@@ -170,6 +172,16 @@ class IqOptionWebSocketTransport(
 
     companion object {
         const val DEFAULT_ENDPOINT = "wss://iqoption.com/echo/websocket"
+
+        internal fun isAllowedEndpoint(value: String): Boolean = runCatching {
+            val url = HttpUrl.get(value)
+            url.isHttps &&
+                url.host == "iqoption.com" &&
+                url.encodedPath == "/echo/websocket" &&
+                url.username.isEmpty() &&
+                url.password.isEmpty() &&
+                url.query == null
+        }.getOrDefault(false)
         const val DEFAULT_OPEN_TIMEOUT_MILLIS = 15_000L
         const val DEFAULT_INBOUND_CAPACITY = 256
     }
