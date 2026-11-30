@@ -5,6 +5,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.FormBody
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -67,11 +68,11 @@ class IqOptionHttpLoginClient(
 
             val response = client.newCall(request).execute()
             response.use { http ->
-                val authUrl = HttpUrl.get(LOGIN_URL)
+                val authUrl = LOGIN_URL.toHttpUrl()
                 val ssid = extractSecureSsid(
                     setCookieHeaders = http.headers("Set-Cookie"),
                     authUrl = authUrl,
-                    websocketUrl = HttpUrl.get(WEBSOCKET_ORIGIN)
+                    websocketUrl = WEBSOCKET_ORIGIN.toHttpUrl()
                 )
 
                 if (http.isSuccessful && ssid != null) {
