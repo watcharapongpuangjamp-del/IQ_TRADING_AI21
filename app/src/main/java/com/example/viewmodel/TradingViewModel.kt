@@ -1832,6 +1832,7 @@ class TradingViewModel(
                             sessionVerified = false,
                             accountMode = "UNVERIFIED",
                             brokerBalance = null,
+                            brokerCurrencyCode = null,
                             realAccountLocked = true
                         )
                     }
