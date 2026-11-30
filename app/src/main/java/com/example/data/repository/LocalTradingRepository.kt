@@ -191,8 +191,7 @@ class LocalTradingRepository(
                 confidenceScore = trade.confidenceScore.coerceIn(0, 100),
                 calibratedProbability = trade.calibratedProbability.coerceIn(0.0, 1.0),
                 explanation = trade.explanation.take(500),
-                createdAtMillis = if (trade.createdAtMillis > 0L) trade.createdAtMillis else now,
-                syncedToCloud = true
+                createdAtMillis = if (trade.createdAtMillis > 0L) trade.createdAtMillis else now
             )
         )
         tradeId
