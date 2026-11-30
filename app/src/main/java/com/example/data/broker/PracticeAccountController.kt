@@ -29,7 +29,7 @@ class PracticeAccountController(
         email: String,
         password: CharArray,
         rememberCredentials: Boolean,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: () -> Long = System::currentTimeMillis
     ): PracticeAccountState = mutex.withLock {
         if (email.isBlank() || password.isEmpty()) {
             password.fill('\u0000')
@@ -47,7 +47,7 @@ class PracticeAccountController(
                     val verified = gateway.getSession()
                     if (verified == null ||
                         verified != result.session ||
-                        !PracticeSessionGate.validate(verified, nowMillis)
+                        !PracticeSessionGate.validate(verified, nowMillis())
                     ) {
                         gateway.disconnect()
                         state = PracticeAccountState.Failed(
