@@ -132,6 +132,15 @@ class ExampleRobolectricTest {
       assertEquals(21.25, settlement?.pnl ?: 0.0, 1e-6)
       assertEquals(1.0852, settlement?.exitPrice ?: 0.0, 1e-6)
 
+      // A winning settlement without broker payout must remain unresolved;
+      // never fabricate PnL from a hard-coded payout percentage.
+      val winWithoutPayout = org.json.JSONObject(
+        """{"id":987657,"is_closed":true,"win":"win","amount":25.0,"value":1.0845,"close_value":1.0852}"""
+      )
+      org.junit.Assert.assertNull(
+        codec.parseOptionSettlement(winWithoutPayout, fallbackStake = 25.0, fallbackEntryPrice = 1.0845)
+      )
+
       // Broker metadata is surfaced only when explicitly present in its payload.
       val verifiedWinMsg = org.json.JSONObject(
         """{"id":987656,"is_closed":true,"win":"win","amount":25.0,"win_amount":46.25,"value":1.0845,"close_value":1.0852,"expired":1700000900,"option_type_id":1}"""
