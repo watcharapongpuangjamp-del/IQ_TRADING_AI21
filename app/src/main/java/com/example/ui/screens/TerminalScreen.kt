@@ -955,7 +955,7 @@ fun TerminalScreen(
 
                     OutlinedButton(
                         onClick = { onManualTrade(null) },
-                        enabled = !terminalState.isOrderInFlight && !riskPolicy.emergencyStopped,
+                        enabled = !isCripsyReadOnly && !terminalState.isOrderInFlight && !riskPolicy.emergencyStopped,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, tradingColors.cyan.copy(alpha = 0.6f)),
                         modifier = Modifier
