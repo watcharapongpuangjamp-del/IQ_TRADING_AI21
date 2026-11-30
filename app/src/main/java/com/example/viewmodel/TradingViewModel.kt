@@ -4,6 +4,10 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.remote.BackendConnectorClient
+import com.example.data.remote.BrokerAssetDto
+import com.example.data.remote.BrokerAssetStatusDto
+import com.example.data.remote.BrokerPayoutDto
+import com.example.data.remote.BrokerTickDto
 import com.example.data.remote.IqOptionAuthOutcome
 import com.example.data.remote.IqOptionDirectClient
 import com.example.data.remote.IqOptionSettlement
@@ -121,6 +125,13 @@ data class TerminalUiState(
     val activeModelDriftStatus: DriftStatus = DriftStatus.HEALTHY,
     val activeModelDriftScore: Double = 0.0,
     val activeModelDriftNotes: String = "",
+    val cripsyAssets: List<BrokerAssetDto> = emptyList(),
+    val cripsyAssetStatus: BrokerAssetStatusDto? = null,
+    val cripsyPayout: BrokerPayoutDto? = null,
+    val cripsyTicks: List<BrokerTickDto> = emptyList(),
+    val cripsyMarketLoading: Boolean = false,
+    val cripsyMarketError: String? = null,
+    val cripsyMarketUpdatedAtMillis: Long? = null,
     val lastDriftReport: MlDriftReport? = null
 )
 
@@ -405,6 +416,53 @@ class TradingViewModel(
 
     fun notifyMessage(message: String) {
         _snackbarMessage.value = message
+    }
+
+    fun refreshCripsyMarketData() {
+        viewModelScope.launch {
+            val health = _backendHealth.value
+            if (!health.connected || !health.connectorName.contains("cripsy", ignoreCase = true)) {
+                _terminalState.update { it.copy(cripsyMarketError = "Cripsy Practice connector is not connected.") }
+                return@launch
+            }
+            val settings = integrationSettings.value
+            if (!backendClient.isValidHttpUrl(settings.backendBaseUrl)) return@launch
+            val token = credentialVault.getBackendToken()
+            val instrument = _terminalState.value.selectedInstrument
+            val expiry = _terminalState.value.selectedTimeframe.defaultExpirySec
+            _terminalState.update { it.copy(cripsyMarketLoading = true, cripsyMarketError = null) }
+            try {
+                val assetsResult = backendClient.fetchBrokerAssets(settings.backendBaseUrl, token)
+                val assets = assetsResult.getOrElse { throw it }
+                if (assets.isEmpty()) throw IllegalStateException("Broker returned an empty asset catalog.")
+                val selectedIsBrokerAsset = assets.any { it.symbol == instrument }
+                if (!selectedIsBrokerAsset) {
+                    val firstOpen = assets.firstOrNull { it.status.equals("Open", true) } ?: assets.first()
+                    _terminalState.update { it.copy(cripsyAssets = assets, cripsyMarketError = "Selected symbol is not in Broker catalog. Select a native symbol to continue.") }
+                    return@launch
+                }
+                val status = backendClient.fetchBrokerAssetStatus(settings.backendBaseUrl, token, instrument).getOrNull()
+                val payout = backendClient.fetchBrokerPayout(settings.backendBaseUrl, token, instrument, expiry).getOrNull()
+                val ticks = backendClient.fetchBrokerTicks(settings.backendBaseUrl, token, instrument, 1.0).getOrNull().orEmpty()
+                _terminalState.update {
+                    it.copy(
+                        cripsyAssets = assets,
+                        cripsyAssetStatus = status,
+                        cripsyPayout = payout,
+                        cripsyTicks = ticks,
+                        cripsyMarketLoading = false,
+                        cripsyMarketError = null,
+                        cripsyMarketUpdatedAtMillis = System.currentTimeMillis()
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _terminalState.update {
+                    it.copy(cripsyMarketLoading = false, cripsyMarketError = error.localizedMessage ?: "Cripsy market data request failed.")
+                }
+            }
+        }
     }
 
     fun selectInstrument(symbol: String) {
