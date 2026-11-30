@@ -330,6 +330,35 @@ class TradingViewModel(
             localRepository.ensureUserBootstrap(currentUserId, userDisplayName, userEmail)
                 .onFailure { _snackbarMessage.value = "เตรียมฐานข้อมูล SQLite เริ่มต้นไม่สำเร็จ: ${it.localizedMessage}" }
 
+            localRepository.loadPendingIqPracticeOrders(currentUserId)
+                .onSuccess { savedOrders ->
+                    savedOrders.forEach { saved ->
+                        val meta = PendingIqTradeMeta(
+                            localTradeId = saved.localTradeId,
+                            brokerOrderId = saved.brokerOrderId,
+                            instrument = saved.instrument,
+                            direction = TradeDirection.safeValueOf(saved.direction),
+                            amount = saved.amount,
+                            entryPrice = saved.entryPrice,
+                            expiresAtSec = saved.expiresAtSec
+                        )
+                        pendingIqTrades[saved.localTradeId] = meta
+                    }
+                    _terminalState.update {
+                        it.copy(
+                            unresolvedOrdersCount = pendingIqTrades.size,
+                            lastOrderLifecycleState = if (pendingIqTrades.isNotEmpty()) OrderLifecycleState.UNKNOWN else it.lastOrderLifecycleState,
+                            lastOrderFeedback = if (pendingIqTrades.isNotEmpty()) "กู้คืนออเดอร์ IQ Option Practice ที่ยังไม่ทราบผล ${pendingIqTrades.size} รายการ — ต้อง Reconcile กับ Broker ก่อนดำเนินการต่อ" else it.lastOrderFeedback
+                        )
+                    }
+                    if (savedOrders.isNotEmpty()) {
+                        appendTerminalLog(TerminalLogLevel.WARNING, "PENDING_RECOVERY", "Restored ${savedOrders.size} unresolved IQ Option Practice orders from local SQLite; no new order was submitted")
+                    }
+                }
+                .onFailure {
+                    appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_RECOVERY", "Unable to restore pending orders from SQLite: ${it.localizedMessage}")
+                }
+
             val savedSession = runCatching { credentialVault.practiceSessionFlow.first() }.getOrNull()
             if (savedSession != null && savedSession.isAuthenticated && savedSession.rememberSession) {
                 when (savedSession.connectionMode) {
@@ -1552,6 +1581,9 @@ class TradingViewModel(
                     explanation = "${currentSignal.explanation} [IQ Practice #${ack.brokerOrderId} | $routedLabel | Model: $modelTag]"
                 )
                 localRepository.createTrade(pendingIqTrade)
+                    .onFailure {
+                        appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_PERSIST", "Trade journal write failed after broker acceptance #${ack.brokerOrderId}: ${it.localizedMessage}")
+                    }
 
                 val meta = PendingIqTradeMeta(
                     localTradeId = iqTradeId,
@@ -1563,6 +1595,18 @@ class TradingViewModel(
                     expiresAtSec = ack.expiresAtSec
                 )
                 pendingIqTrades[iqTradeId] = meta
+                localRepository.savePendingIqPracticeOrder(
+                    userId = currentUserId,
+                    localTradeId = meta.localTradeId,
+                    brokerOrderId = meta.brokerOrderId,
+                    instrument = meta.instrument,
+                    direction = meta.direction.name,
+                    amount = meta.amount,
+                    entryPrice = meta.entryPrice,
+                    expiresAtSec = meta.expiresAtSec
+                ).onFailure {
+                    appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_PERSIST", "Could not persist accepted broker order #${meta.brokerOrderId}; keep it unresolved in memory and reconcile manually: ${it.localizedMessage}")
+                }
                 _terminalState.update {
                     it.copy(
                         unresolvedOrdersCount = pendingIqTrades.size,
@@ -2053,6 +2097,10 @@ class TradingViewModel(
         }
         // Remove only after verification, and only if this exact pending item is still current.
         if (!pendingIqTrades.remove(meta.localTradeId, meta)) return false
+        localRepository.removePendingIqPracticeOrder(meta.localTradeId)
+            .onFailure {
+                appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_PERSIST", "Settlement completed but pending recovery row could not be removed for #${meta.brokerOrderId}: ${it.localizedMessage}")
+            }
 
         val finalStatus = when {
             settlement.isDraw -> TradeStatus.DRAW
