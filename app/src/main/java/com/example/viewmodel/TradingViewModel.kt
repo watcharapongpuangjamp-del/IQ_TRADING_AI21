@@ -2037,32 +2037,42 @@ class TradingViewModel(
     }
 
     private suspend fun watchIqOptionSettlement(meta: PendingIqTradeMeta) {
-        // The expiry timestamp was calculated from the broker clock. Use that same
-        // clock here; comparing it with the phone wall clock can cause early/late polling.
+        // Use the broker-adjusted clock used to calculate the submitted expiry.
+        // Do not query the broker repeatedly while the contract is still running.
         val brokerNowSec = iqOptionClient.serverNowEpochSec()
-        val waitMs = ((meta.expiresAtSec - brokerNowSec) * 1000L).coerceAtLeast(1500L)
-        var remaining = waitMs
-        while (remaining > 0L && pendingIqTrades.containsKey(meta.localTradeId)) {
-            val step = minOf(remaining, 2500L)
-            delay(step)
-            remaining -= step
-            val early = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
-            if (early != null) {
-                settleIqOptionTrade(meta, early)
+        val secondsUntilExpiry = (meta.expiresAtSec - brokerNowSec).coerceAtLeast(0L)
+        val waitUntilExpiryMs = secondsUntilExpiry * 1_000L + 750L
+
+        if (waitUntilExpiryMs > 0L) {
+            delay(waitUntilExpiryMs)
+        }
+        if (!pendingIqTrades.containsKey(meta.localTradeId)) return
+
+        // First result request is made just after the broker-calculated expiry.
+        // If settlement is not ready yet, retry by the same broker Order ID.
+        repeat(12) { attempt ->
+            if (!pendingIqTrades.containsKey(meta.localTradeId)) return
+            if (attempt > 0) delay(2_000L)
+
+            val result = iqOptionClient.queryOptionResult(
+                meta.brokerOrderId,
+                meta.amount,
+                meta.entryPrice
+            ).getOrNull()
+
+            if (result != null) {
+                settleIqOptionTrade(meta, result)
                 return
             }
         }
 
-        // Poll up to 24s post-expiry for IQ Option settlement push or query
-        repeat(12) {
-            if (!pendingIqTrades.containsKey(meta.localTradeId)) return
-            delay(2000L)
-            val res = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
-            if (res != null) {
-                settleIqOptionTrade(meta, res)
-                return
-            }
-        }
+        // Keep the SQLite recovery marker and pending order intact. A later
+        // reconnect/manual reconciliation can query this exact broker Order ID.
+        appendTerminalLog(
+            TerminalLogLevel.WARNING,
+            "SETTLEMENT_PENDING",
+            "No confirmed settlement after expiry for broker_id=${meta.brokerOrderId}; retained for reconciliation"
+        )
     }
 
     private suspend fun settleIqOptionTrade(meta: PendingIqTradeMeta, settlement: IqOptionSettlement): Boolean {
