@@ -1153,6 +1153,19 @@ class TradingEnginesUnitTest {
         assertEquals(3, typeTurbo)
         assertEquals(1_700_000_100L, expCutoff)
 
+        // Minute-aligned Turbo expiry is not a guaranteed 60-second holding period.
+        // Validate the broker cutoff behavior across every second in a minute.
+        for (second in 0L..59L) {
+            val now = 1_700_000_000L + second
+            val (expiry, optionType) = codec.computeExpirationTimestamp(now, 60)
+            assertEquals(3, optionType)
+            val actualExpectedDuration = expiry - now
+            assertTrue(
+                "Turbo duration must reflect minute alignment at second=$second",
+                actualExpectedDuration in 30L..90L
+            )
+        }
+
         val (expNextMin, typeTurbo2) = codec.computeExpirationTimestamp(1_700_000_000L, 60)
         assertEquals(3, typeTurbo2)
         assertEquals(1_700_000_040L, expNextMin)
