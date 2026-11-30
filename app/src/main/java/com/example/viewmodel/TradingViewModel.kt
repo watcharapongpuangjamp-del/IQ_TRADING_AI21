@@ -659,13 +659,17 @@ class TradingViewModel(
             var candles = simEngine.generateInitialCandles(instrument, tf.defaultExpirySec, 120)
             var transport = StreamTransportMode.LOCAL_SIMULATION
             var remoteIntel: MarketIntelligenceResponseDto? = null
+            var isCripsyMarket = false
 
             if (backendClient.isValidHttpUrl(settings.backendBaseUrl)) {
                 val health = backendClient.checkHealth(settings.backendBaseUrl, token)
                 _backendHealth.value = health
                 if (health.connected) {
                     transport = StreamTransportMode.FASTAPI_REST
-                    if (health.connectorName.contains("cripsy", ignoreCase = true)) {
+                    isCripsyMarket = health.connectorName.contains("cripsy", ignoreCase = true)
+                    if (isCripsyMarket) {
+                        // Never seed a Cripsy session with generated simulation candles.
+                        candles = emptyList()
                         refreshCripsyMarketData()
                     }
                     if (health.connectorName.contains("cripsy", ignoreCase = true) &&
@@ -697,8 +701,15 @@ class TradingViewModel(
                                 }
                             }
                     }
-                    backendClient.fetchCandleHistory(settings.backendBaseUrl, token, instrument, tf.code, 120)
-                        .getOrNull()?.takeIf { it.size >= 25 }?.let { candles = it }
+                    if (isCripsyMarket) {
+                        // Read directly from the active broker connector; do not reuse
+                        // cached history that may have originated from Simulation.
+                        backendClient.fetchCandles(settings.backendBaseUrl, token, instrument, tf.code, 120)
+                            .getOrNull()?.takeIf { it.size >= 25 }?.let { candles = it }
+                    } else {
+                        backendClient.fetchCandleHistory(settings.backendBaseUrl, token, instrument, tf.code, 120)
+                            .getOrNull()?.takeIf { it.size >= 25 }?.let { candles = it }
+                    }
                     remoteIntel = backendClient.fetchMarketIntelligence(settings.backendBaseUrl, token, instrument).getOrNull()
                     refreshMlModelsInternal(settings.backendBaseUrl, token, instrument)
                     refreshBackendExecutionState(settings.backendBaseUrl, token)
@@ -714,8 +725,19 @@ class TradingViewModel(
                 }
             }
 
-            localRepository.cacheCandles(instrument, tf.code, candles)
-            applyAnalysis(candles, transport, remoteIntel)
+            if (candles.isNotEmpty()) {
+                localRepository.cacheCandles(instrument, tf.code, candles)
+                applyAnalysis(candles, transport, remoteIntel)
+            } else {
+                _terminalState.update {
+                    it.copy(
+                        candles = emptyList(),
+                        technicalSnapshot = null,
+                        signalAnalysis = null,
+                        dataQuality = DataQualitySummary(valid = false, reason = "รอ Tick/Candle จริงจาก Cripsy Practice")
+                    )
+                }
+            }
 
             val wsUrl = backendClient.resolveWebSocketUrl(
                 baseUrl = settings.backendBaseUrl,
@@ -745,7 +767,19 @@ class TradingViewModel(
                         )
                     )
                 }
-                runLocalSimulationLoop()
+                if (isCripsyMarket) {
+                    _terminalState.update {
+                        it.copy(
+                            wsState = it.wsState.copy(
+                                marketConnected = false,
+                                lastError = "Cripsy Practice WebSocket URL is unavailable; synthetic market fallback is disabled."
+                            ),
+                            streamTransport = StreamTransportMode.FASTAPI_REST
+                        )
+                    }
+                } else {
+                    runLocalSimulationLoop()
+                }
             }
         }
     }
