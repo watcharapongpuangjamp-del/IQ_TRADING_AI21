@@ -1,5 +1,6 @@
 name: Backend Tests
 # Feature-branch pushes are tested before stacking changes into the mainline PR.
+# This run also validates app-side persistence contract changes.
 
 on:
   push:
