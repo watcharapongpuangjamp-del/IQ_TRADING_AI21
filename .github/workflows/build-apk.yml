@@ -77,7 +77,7 @@ jobs:
 
       - name: Run Quantitative & Risk Engine Unit Tests
         if: ${{ inputs.run_tests != 'false' }}
-        run: gradle :app:testDebugUnitTest --tests "com.example.TradingEnginesUnitTest" --tests "com.example.LocalOrderLedgerDaoTest" --tests "com.example.PracticeSessionVerifierTest"
+        run: gradle :app:testDebugUnitTest --tests "com.example.TradingEnginesUnitTest" --tests "com.example.LocalOrderLedgerDaoTest" --tests "com.example.data.broker.PracticeSessionGateTest"
 
       - name: Build Debug APK
         run: gradle :app:assembleDebug
