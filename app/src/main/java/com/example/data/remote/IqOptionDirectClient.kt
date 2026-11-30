@@ -670,9 +670,11 @@ object IqOptionProtocolCodec {
         fallbackEntryPrice: Double
     ): IqOptionSettlement? {
         val resultObj = msg.optJSONObject("result") ?: msg
-        val winStr = resultObj.optString("win", "").lowercase()
+        val winStr = resultObj.optString("win", "").trim().lowercase()
         val isClosed = resultObj.optBoolean("is_closed", false)
-        if (!isClosed && winStr !in setOf("win", "loose", "loss", "equal")) {
+        // A terminal win label alone is not sufficient: require explicit broker
+        // closure and a recognized outcome before recording any settlement.
+        if (!isClosed || winStr !in setOf("win", "loose", "loss", "equal")) {
             return null
         }
 
