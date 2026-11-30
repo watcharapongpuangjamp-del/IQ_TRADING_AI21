@@ -448,7 +448,7 @@ class TradingViewModel(
             if (!backendClient.isValidHttpUrl(settings.backendBaseUrl)) return@launch
             val token = credentialVault.getBackendToken()
             val instrument = _terminalState.value.selectedInstrument
-            val expiry = _terminalState.value.selectedTimeframe.defaultExpirySec
+            val expiry = IqOptionProtocolCodec.BINARY_CONTRACT_EXPIRY_SECONDS
             _terminalState.update {
                 it.copy(
                     cripsyMarketLoading = true,
