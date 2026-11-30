@@ -46,4 +46,23 @@ class IqOptionWebSocketTransportTest {
             )
         )
     }
+    @Test
+    fun rejectsUnexpectedPortCredentialsAndFragments() {
+        assertFalse(
+            IqOptionWebSocketTransport.isAllowedEndpoint(
+                "wss://iqoption.com:9443/echo/websocket"
+            )
+        )
+        assertFalse(
+            IqOptionWebSocketTransport.isAllowedEndpoint(
+                "wss://user:pass@iqoption.com/echo/websocket"
+            )
+        )
+        assertFalse(
+            IqOptionWebSocketTransport.isAllowedEndpoint(
+                "wss://iqoption.com/echo/websocket#fragment"
+            )
+        )
+    }
+
 }
