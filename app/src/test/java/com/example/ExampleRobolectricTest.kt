@@ -141,6 +141,30 @@ class ExampleRobolectricTest {
         codec.parseOptionSettlement(winWithoutPayout, fallbackStake = 25.0, fallbackEntryPrice = 1.0845)
       )
 
+      // A terminal label without explicit broker closure must not settle an order.
+      val winNotClosed = org.json.JSONObject(
+        """{"id":987658,"is_closed":false,"win":"win","amount":25.0,"win_amount":46.25}"""
+      )
+      org.junit.Assert.assertNull(
+        codec.parseOptionSettlement(winNotClosed, fallbackStake = 25.0, fallbackEntryPrice = 1.0845)
+      )
+
+      // A closed response without a recognized outcome must remain unresolved,
+      // rather than being incorrectly classified as a loss.
+      val closedWithoutOutcome = org.json.JSONObject(
+        """{"id":987659,"is_closed":true,"amount":25.0,"win_amount":0.0}"""
+      )
+      org.junit.Assert.assertNull(
+        codec.parseOptionSettlement(closedWithoutOutcome, fallbackStake = 25.0, fallbackEntryPrice = 1.0845)
+      )
+
+      val closedWithUnknownOutcome = org.json.JSONObject(
+        """{"id":987660,"is_closed":true,"win":"pending","amount":25.0,"win_amount":0.0}"""
+      )
+      org.junit.Assert.assertNull(
+        codec.parseOptionSettlement(closedWithUnknownOutcome, fallbackStake = 25.0, fallbackEntryPrice = 1.0845)
+      )
+
       // Broker metadata is surfaced only when explicitly present in its payload.
       val verifiedWinMsg = org.json.JSONObject(
         """{"id":987656,"is_closed":true,"win":"win","amount":25.0,"win_amount":46.25,"value":1.0845,"close_value":1.0852,"expired":1700000900,"option_type_id":1}"""
