@@ -28,7 +28,7 @@ class InMemoryBrokerCookieJar : CookieJar {
         }
 
     fun findCookie(name: String): String? = synchronized(lock) {
-        cookiesByHost.values.flatten().firstOrNull { it.name == name && !it.hasExpired() }?.value
+        cookiesByHost.values.flatten().firstOrNull { it.name == name && it.expiresAt > System.currentTimeMillis() }?.value
     }
 
     fun clear() {
