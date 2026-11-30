@@ -1190,13 +1190,21 @@ class TradingEnginesUnitTest {
 
         assertEquals(listOf(1, 76), codec.candidateActiveIds("EUR/USD"))
 
-        // Phase C1 is Binary-only. Chart timeframe must not change the contract expiry.
+        // Chart timeframe supplies a preferred duration, but the execution policy
+        // resolves only to a broker-verified duration. Current Binary capability is 900s.
         for (chartTimeframeExpiry in listOf(60, 300, 900)) {
+            val selectedDuration = codec.selectDurationSeconds(
+                mode = com.example.model.TradingInvestmentMode.BINARY,
+                preferredDurationSeconds = chartTimeframeExpiry,
+                confidenceScore = 74,
+                marketRegime = "TRENDING_DOWN"
+            )
+            assertEquals(900, selectedDuration)
             assertEquals(
                 900,
                 codec.requestedExpirySecondsForMode(
                     com.example.model.TradingInvestmentMode.BINARY,
-                    chartTimeframeExpiry
+                    selectedDuration
                 )
             )
         }
