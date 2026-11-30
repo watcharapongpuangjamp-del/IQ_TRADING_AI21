@@ -54,6 +54,8 @@ class IqOptionWebSocketTransport(
     }
     @Volatile
     private var socket: WebSocket? = null
+    @Volatile
+    private var hasBeenOpened: Boolean = false
 
     /**
      * Opens the WebSocket transport only. This does not mean IQ Option authentication
@@ -63,9 +65,10 @@ class IqOptionWebSocketTransport(
         check(endpoint.startsWith("wss://")) {
             "Only secure wss:// endpoints are allowed."
         }
-        check(state == State.DISCONNECTED) {
+        check(!hasBeenOpened && state == State.DISCONNECTED) {
             "Transport instances are single-use; create a new instance after close or failure."
         }
+        hasBeenOpened = true
 
         state = State.CONNECTING
         val opened = CompletableDeferred<Unit>()
