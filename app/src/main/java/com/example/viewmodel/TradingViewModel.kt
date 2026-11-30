@@ -1787,11 +1787,14 @@ class TradingViewModel(
                     }
                     _backendHealth.update {
                         it.copy(
-                            connected = true,
+                            // BackendHealthState represents the optional FastAPI backend,
+                            // not the broker session. Keep it disconnected so this broker
+                            // login cannot satisfy any backend/live-readiness prerequisite.
+                            connected = false,
                             checking = false,
                             connectorName = "Native IQ Option PRACTICE — READ ONLY",
                             liveAuthorized = false,
-                            statusMessage = "PRACTICE profile and broker balance verified. Market data and order execution are not enabled yet."
+                            statusMessage = "IQ Option PRACTICE profile and broker balance verified. FastAPI backend is not connected; market data and order execution remain disabled."
                         )
                     }
                     _snackbarMessage.value =
