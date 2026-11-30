@@ -15,6 +15,30 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
+enum class TerminalLogLevel(val rank: Int, val label: String) {
+    DEBUG(0, "DEBUG"), INFO(1, "INFO"), WARNING(2, "WARNING"), ERROR(3, "ERROR"), CRITICAL(4, "CRITICAL");
+    companion object {
+        fun safeValueOf(value: String?): TerminalLogLevel = entries.firstOrNull { it.name == value } ?: INFO
+    }
+}
+
+data class TerminalLogEntry(
+    val id: String, val userId: String, val level: TerminalLogLevel, val category: String,
+    val message: String, val details: String?, val timestampMillis: Long
+)
+
+@Entity(tableName = "terminal_logs", indices = [Index(value = ["userId", "timestampMillis"])])
+data class TerminalLogEntity(
+    @PrimaryKey val id: String, val userId: String, val level: String, val category: String,
+    val message: String, val details: String?, val timestampMillis: Long
+)
+
+@Entity(tableName = "terminal_log_preferences")
+data class TerminalLogPreferencesEntity(
+    @PrimaryKey val userId: String, val minimumLevel: String = "INFO",
+    val notificationsEnabled: Boolean = true, val updatedAtMillis: Long
+)
+
 @Entity(tableName = "cached_candles")
 data class CachedCandleEntity(
     @PrimaryKey(autoGenerate = true) val localId: Long = 0,
@@ -126,6 +150,28 @@ data class LocalDailySummaryEntity(
 
 @Dao
 interface TradingDao {
+    // --- Terminal diagnostics ---
+    @Query("SELECT * FROM terminal_logs WHERE userId = :userId ORDER BY timestampMillis DESC LIMIT 300")
+    fun observeTerminalLogs(userId: String): Flow<List<TerminalLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTerminalLog(entry: TerminalLogEntity)
+
+    @Query("DELETE FROM terminal_logs WHERE userId = :userId")
+    suspend fun clearTerminalLogs(userId: String)
+
+    @Query("DELETE FROM terminal_logs WHERE userId = :userId AND id NOT IN (SELECT id FROM terminal_logs WHERE userId = :userId ORDER BY timestampMillis DESC LIMIT 1000)")
+    suspend fun trimTerminalLogs(userId: String)
+
+    @Query("SELECT * FROM terminal_log_preferences WHERE userId = :userId LIMIT 1")
+    fun observeTerminalLogPreferences(userId: String): Flow<TerminalLogPreferencesEntity?>
+
+    @Query("SELECT * FROM terminal_log_preferences WHERE userId = :userId LIMIT 1")
+    suspend fun getTerminalLogPreferences(userId: String): TerminalLogPreferencesEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTerminalLogPreferences(preferences: TerminalLogPreferencesEntity)
+
     // --- Candles ---
     @Query("SELECT * FROM cached_candles WHERE instrument = :instrument AND timeframe = :timeframe ORDER BY timestampMillis ASC LIMIT 120")
     fun observeCandles(instrument: String, timeframe: String): Flow<List<CachedCandleEntity>>
@@ -356,7 +402,7 @@ abstract class TradingDatabase : RoomDatabase() {
                     TradingDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }
