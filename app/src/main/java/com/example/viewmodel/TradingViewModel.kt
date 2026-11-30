@@ -1399,11 +1399,14 @@ class TradingViewModel(
                 )
                 return
             }
+            // Keep broker expiry aligned with the timeframe explicitly selected in Terminal.
+            // Classic Cripsy Binary accepts whole-minute durations; the broker may align the
+            // requested duration to its supported expiry schedule, so this is the requested target.
             val executionExpirySeconds = when (investmentMode) {
                 TradingInvestmentMode.BLITZ -> 60
-                TradingInvestmentMode.BINARY -> 360
-                TradingInvestmentMode.DIGITAL -> 300
-                TradingInvestmentMode.FUTURE -> 900
+                TradingInvestmentMode.BINARY -> _terminalState.value.selectedTimeframe.defaultExpirySec
+                TradingInvestmentMode.DIGITAL -> _terminalState.value.selectedTimeframe.defaultExpirySec
+                TradingInvestmentMode.FUTURE -> _terminalState.value.selectedTimeframe.defaultExpirySec
             }
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.ORDER_SUBMISSION) }
