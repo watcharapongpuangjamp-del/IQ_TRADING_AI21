@@ -89,6 +89,17 @@ class TradingNotificationHelper(context: Context) {
         )
     }
 
+    fun notifyTerminalAlert(title: String, body: String, critical: Boolean): Boolean {
+        val notificationId = (System.currentTimeMillis() and 0x7fffffffL).toInt()
+        return postNotification(
+            channelId = if (critical) CHANNEL_RISK else CHANNEL_SIGNALS,
+            notificationId = notificationId,
+            title = title,
+            body = body,
+            priority = if (critical) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT
+        )
+    }
+
     fun notifyTest(): Boolean {
         return postNotification(
             channelId = CHANNEL_SIGNALS,
