@@ -1129,6 +1129,13 @@ class TradingViewModel(
             val spec = SUPPORTED_INSTRUMENTS.firstOrNull { it.symbol == strategy.instrument }
                 ?: SUPPORTED_INSTRUMENTS.first()
             val entryPrice = candles.last().close
+            val investmentMode = _terminalState.value.tradingInvestmentMode
+            val executionExpirySeconds = when (investmentMode) {
+                TradingInvestmentMode.BLITZ -> 60
+                TradingInvestmentMode.BINARY -> 360
+                TradingInvestmentMode.DIGITAL -> 300
+                TradingInvestmentMode.FUTURE -> 900
+            }
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.ORDER_SUBMISSION) }
             val sessionNow = practiceSession.value
@@ -1213,9 +1220,9 @@ class TradingViewModel(
                     instrument = strategy.instrument,
                     direction = directionToUse.name,
                     amount = strategy.tradeAmount,
-                    expirySeconds = strategy.expirySeconds,
+                    expirySeconds = executionExpirySeconds,
                     fallbackEntryPrice = entryPrice,
-                    investmentMode = _terminalState.value.tradingInvestmentMode
+                    investmentMode = investmentMode
                 )
                 if (orderRes.isFailure) {
                     val safeErr = SecretRedactor.redact(orderRes.exceptionOrNull()?.localizedMessage)
@@ -1302,6 +1309,18 @@ class TradingViewModel(
                 !isReplayActive &&
                 backendClient.isValidHttpUrl(settings.backendBaseUrl)
 
+            if (useBackendExecution && investmentMode in setOf(
+                    TradingInvestmentMode.DIGITAL,
+                    TradingInvestmentMode.FUTURE
+                )
+            ) {
+                finishPipeline(
+                    ExecutionStage.IDLE,
+                    "Backend Connector ยังไม่รองรับ ${investmentMode.labelTh} — งดส่งคำสั่งเพื่อป้องกันการส่งผิดประเภท"
+                )
+                return
+            }
+
             if (useBackendExecution) {
                 val backendToken = credentialVault.getBackendToken()
                 val remoteSubmit = backendClient.submitOrder(
@@ -1312,7 +1331,7 @@ class TradingViewModel(
                         timeframe = _terminalState.value.selectedTimeframe.code,
                         direction = directionToUse.name,
                         amount = strategy.tradeAmount,
-                        expiry_seconds = strategy.expirySeconds,
+                        expiry_seconds = executionExpirySeconds,
                         mode = mode.name,
                         idempotency_key = UUID.randomUUID().toString()
                     )
