@@ -207,12 +207,22 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
         connector = CripsyPracticeConnector("practice@example.com", "secret")
         asyncio.run(connector.connect())
         asyncio.run(connector.submit_order("EURUSD-OTC", "1m", "PUT", 2.0, 60))
-        self.client.order_result = "Win"
+        self.client.order_result = "Win(0.87)"
         result = asyncio.run(connector.get_settlement_result("broker-order-123"))
         self.assertEqual(result.lifecycle_state, "SETTLED")
         self.assertEqual(result.settlement_outcome, "WON")
         self.assertEqual(result.pnl, 1.74)
         self.assertEqual(result.exit_price, 0.0)
+
+        # Rust enum Debug output may include a namespace and a decimal payout.
+        self.client.order_result = "Result.Win(0.87)"
+        result = asyncio.run(connector.get_settlement_result("broker-order-123"))
+        self.assertEqual(result.settlement_outcome, "WON")
+
+        self.client.order_result = "Loss(0.0)"
+        result = asyncio.run(connector.get_settlement_result("broker-order-123"))
+        self.assertEqual(result.settlement_outcome, "LOST")
+        self.assertEqual(result.pnl, -2.0)
         asyncio.run(connector.disconnect())
 
 
