@@ -796,6 +796,7 @@ class TradingViewModel(
     private suspend fun runTradePipeline(forcedDirection: TradeDirection?, isAuto: Boolean) {
         if (_terminalState.value.isOrderInFlight) return
         _terminalState.update { it.copy(isOrderInFlight = true, executionStage = ExecutionStage.MARKET_DATA) }
+        val settings = integrationSettings.value
 
         try {
             val candles = _terminalState.value.candles
