@@ -359,15 +359,18 @@ class CripsyPracticeConnector(BrokerConnector):
         client = self._require_client()
         await self.get_balance_snapshot()
         raw = await asyncio.to_thread(client.result, order_id)
-        value = str(raw).strip().lower().split(".")[-1]
+        raw_value = str(raw).strip().lower()
+        # Strip any enum namespace and payload before classifying the outcome.
+        # For example: "Result.Win(0.87)" -> "win". Splitting the whole
+        # string on "." would incorrectly turn Win(0.87) into "87)".
+        value = raw_value.split("(", 1)[0].rsplit(".", 1)[-1].rsplit("::", 1)[-1].strip()
         if value in {"pending", "none", ""}:
             return "PENDING"
-        # Rust Debug representations may include the payout, e.g. Win(0.87).
-        if value.startswith(("win", "won")):
+        if value in {"win", "won"}:
             return "WON"
-        if value.startswith(("loss", "lost", "loose")):
+        if value in {"loss", "lost", "loose"}:
             return "LOST"
-        if value.startswith(("equal", "draw")):
+        if value in {"equal", "draw"}:
             # Current ledger does not model refunded/equal outcomes distinctly.
             return "UNKNOWN"
         return "UNKNOWN"
