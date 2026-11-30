@@ -260,7 +260,7 @@ fun SettingsDocsScreen(
                         ) { Text("Disconnect") }
                     }
                     Text(
-                        "หมายเหตุ: Connector ปัจจุบันเป็นตัวจำลอง ไม่ใช่การเชื่อมต่อ Broker จริง การทดสอบ Model ให้เลือก SIMULATION เท่านั้น จนกว่า Native PRACTICE Connector จะผ่านการตรวจสอบ",
+                        "หมายเหตุ: Native Connector ระยะนี้ใช้ตรวจสอบ Session, ประเภทบัญชี PRACTICE และยอดเงินเท่านั้น ยังไม่เปิด Candle Streaming หรือส่งคำสั่งซื้อขาย การทดสอบ Model ด้วยข้อมูล Broker จะเปิดหลังผ่านการตรวจสอบ Market Data",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
