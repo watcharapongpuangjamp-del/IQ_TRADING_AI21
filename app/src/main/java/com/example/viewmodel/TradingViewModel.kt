@@ -1994,7 +1994,10 @@ class TradingViewModel(
     }
 
     private suspend fun watchIqOptionSettlement(meta: PendingIqTradeMeta) {
-        val waitMs = (meta.expiresAtSec * 1000L - System.currentTimeMillis()).coerceAtLeast(1500L)
+        // The expiry timestamp was calculated from the broker clock. Use that same
+        // clock here; comparing it with the phone wall clock can cause early/late polling.
+        val brokerNowSec = iqOptionClient.serverNowEpochSec()
+        val waitMs = ((meta.expiresAtSec - brokerNowSec) * 1000L).coerceAtLeast(1500L)
         var remaining = waitMs
         while (remaining > 0L && pendingIqTrades.containsKey(meta.localTradeId)) {
             val step = minOf(remaining, 2500L)
@@ -2021,6 +2024,21 @@ class TradingViewModel(
 
     private suspend fun settleIqOptionTrade(meta: PendingIqTradeMeta, settlement: IqOptionSettlement) {
         if (pendingIqTrades.remove(meta.localTradeId) == null) return
+
+        val typeMatches = settlement.brokerOptionTypeId == 1
+        val expiryMatches = settlement.brokerExpiryEpochSec == meta.expiresAtSec
+        val verificationState = when {
+            settlement.brokerOptionTypeId != null && !typeMatches -> "MISMATCH"
+            settlement.brokerExpiryEpochSec != null && !expiryMatches -> "MISMATCH"
+            settlement.brokerOptionTypeId == 1 && expiryMatches -> "VERIFIED"
+            else -> "UNVERIFIED"
+        }
+        appendTerminalLog(
+            if (verificationState == "MISMATCH") TerminalLogLevel.ERROR else TerminalLogLevel.INFO,
+            "BROKER_SETTLEMENT",
+            "broker_id=${meta.brokerOrderId}, verification=$verificationState, broker_option_type_id=${settlement.brokerOptionTypeId ?: "NOT_PROVIDED"}, expected_option_type_id=1, broker_expiry=${settlement.brokerExpiryEpochSec ?: "NOT_PROVIDED"}, submitted_expiry=${meta.expiresAtSec}, pnl=${settlement.pnl}"
+        )
+
         val finalStatus = if (settlement.won) TradeStatus.WON else TradeStatus.LOST
         localRepository.settleTrade(meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl)
 
