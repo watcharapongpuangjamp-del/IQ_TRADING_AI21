@@ -99,6 +99,7 @@ class LocalOrderExecutionCoordinator(
         return ledger.attachBrokerOrderWithEvent(
             localOrderId = localOrderId,
             brokerOrderId = brokerOrderId,
+            expectedStatuses = listOf("SUBMISSION_SENT"),
             status = "BROKER_ACCEPTED",
             updatedAtMillis = now,
             event = lifecycleEvent(
