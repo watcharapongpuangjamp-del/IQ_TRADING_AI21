@@ -801,16 +801,36 @@ class TradingViewModel(
                 },
                 onTick = { tick ->
                     if (_terminalState.value.replayState?.active == true) return@connectTickStream
-                    val incoming = tick.candle?.toDomain() ?: return@connectTickStream
-                    val current = _terminalState.value.candles
-                    val updated = mergeCandleTick(current, incoming)
-                    wsTickCounter++
-                    viewModelScope.launch {
-                        val intel = if (wsTickCounter % 4 == 0 && backendClient.isValidHttpUrl(baseUrl)) {
-                            backendClient.fetchMarketIntelligence(baseUrl, token, instrument).getOrNull()
-                        } else null
-                        applyAnalysis(updated, StreamTransportMode.FASTAPI_WEBSOCKET, intel)
-                        maybeRunAutoTradeCycle()
+                    if (tick.type == "cripsy_tick") {
+                        if (tick.source != "CRIPSY_NATIVE" || tick.account_type != "PRACTICE" || tick.instrument != instrument) {
+                            return@connectTickStream
+                        }
+                        val nativeTick = tick.tick ?: return@connectTickStream
+                        val updated = mergeNativeTick(
+                            existing = _terminalState.value.candles,
+                            price = nativeTick.price,
+                            atMillis = nativeTick.at_ms,
+                            timeframeSeconds = tf.defaultExpirySec
+                        )
+                        _terminalState.update {
+                            it.copy(cripsyTicks = (it.cripsyTicks + nativeTick).takeLast(100))
+                        }
+                        viewModelScope.launch {
+                            applyAnalysis(updated, StreamTransportMode.FASTAPI_WEBSOCKET, null)
+                            _livePracticeSession.update { session -> session?.copy(marketPrice = nativeTick.price) }
+                        }
+                    } else {
+                        val incoming = tick.candle?.toDomain() ?: return@connectTickStream
+                        val current = _terminalState.value.candles
+                        val updated = mergeCandleTick(current, incoming)
+                        wsTickCounter++
+                        viewModelScope.launch {
+                            val intel = if (wsTickCounter % 4 == 0 && backendClient.isValidHttpUrl(baseUrl)) {
+                                backendClient.fetchMarketIntelligence(baseUrl, token, instrument).getOrNull()
+                            } else null
+                            applyAnalysis(updated, StreamTransportMode.FASTAPI_WEBSOCKET, intel)
+                            maybeRunAutoTradeCycle()
+                        }
                     }
                 },
                 onFailure = { reason ->
@@ -895,8 +915,24 @@ class TradingViewModel(
             }
         }
 
-        // Graceful fallback to local simulation if WebSocket stays down
+        // Never replace a failed Cripsy live feed with synthetic simulation candles.
         backendClient.disconnectTickStream()
+        if (_backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
+            _terminalState.update {
+                it.copy(
+                    streamTransport = StreamTransportMode.FASTAPI_REST,
+                    wsState = it.wsState.copy(
+                        marketConnected = false,
+                        signalConnected = false,
+                        systemConnected = false,
+                        isFallbackPolling = false,
+                        lastError = "Cripsy native Tick Stream disconnected; synthetic fallback is disabled."
+                    )
+                )
+            }
+            return
+        }
+        // Non-Cripsy connectors retain the existing local simulation fallback.
         _terminalState.update {
             it.copy(
                 streamTransport = StreamTransportMode.LOCAL_SIMULATION,
@@ -946,6 +982,36 @@ class TradingViewModel(
             lastAutoTradeCandleTs = latestCandleTs
             runTradePipeline(forcedDirection = null, isAuto = true)
         }
+    }
+
+    private fun mergeNativeTick(
+        existing: List<Candle>,
+        price: Double,
+        atMillis: Long,
+        timeframeSeconds: Int
+    ): List<Candle> {
+        if (!price.isFinite() || price <= 0.0 || atMillis <= 0L || timeframeSeconds <= 0) return existing
+        val bucketSize = timeframeSeconds.toLong() * 1000L
+        val bucket = (atMillis / bucketSize) * bucketSize
+        val last = existing.lastOrNull()
+        if (last == null || bucket > last.timestampMillis) {
+            return (existing + Candle(
+                timestampMillis = bucket,
+                open = price,
+                high = price,
+                low = price,
+                close = price,
+                volume = 1.0
+            )).takeLast(120)
+        }
+        if (bucket < last.timestampMillis) return existing
+        val updated = last.copy(
+            high = maxOf(last.high, price),
+            low = minOf(last.low, price),
+            close = price,
+            volume = last.volume + 1.0
+        )
+        return existing.dropLast(1) + updated
     }
 
     private fun mergeCandleTick(existing: List<Candle>, incoming: Candle): List<Candle> {
