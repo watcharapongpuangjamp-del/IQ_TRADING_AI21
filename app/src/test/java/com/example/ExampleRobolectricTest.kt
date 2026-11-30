@@ -170,5 +170,74 @@ class ExampleRobolectricTest {
       } finally {
         server.stop(0)
       }
+
+      // 6. get-initialization-data parsing & OTC auto-fallback when EUR/USD regular is closed/suspended
+      val nowSec = 1_700_000_000L
+      val initJson = org.json.JSONObject(
+        """
+        {
+          "turbo": {
+            "actives": {
+              "1": {
+                "id": 1,
+                "name": "front.EURUSD",
+                "enabled": false,
+                "is_suspended": true,
+                "option": {"profit": {"commission": 15}}
+              },
+              "76": {
+                "id": 76,
+                "name": "front.EURUSD-OTC",
+                "enabled": true,
+                "is_suspended": false,
+                "schedule": [[1699999000, 1700010000]],
+                "option": {"profit": {"commission": 13}}
+              }
+            }
+          },
+          "binary": {
+            "actives": {}
+          }
+        }
+        """.trimIndent()
+      )
+      val snap = codec.parseInitializationData(initJson, nowSec)
+      org.junit.Assert.assertNotNull(snap)
+      val targets = codec.resolveTradableTargets("EUR/USD", 60, snap)
+      org.junit.Assert.assertTrue(targets.isNotEmpty())
+      assertEquals(76, targets.first().activeId)
+      assertEquals(87, targets.first().profitPercent)
+      org.junit.Assert.assertTrue(targets.first().isOtc)
+      val openHints = codec.summarizeOpenSupportedPairs(snap)
+      org.junit.Assert.assertTrue(openHints.any { it.contains("EUR/USD") })
+
+      // 7. Digital Option SPT / nearest-strike selector
+      val digInstArr = org.json.JSONArray(
+        """
+        [
+          {
+            "period": 60,
+            "expiration": 1700000120,
+            "deadtime": 30,
+            "data": [
+              {"direction": "put", "symbol": "do1A_OTM", "strike": "1.08950", "instrument_index": 11},
+              {"direction": "put", "symbol": "do1A_SPT", "strike": "1.08867", "instrument_index": 12}
+            ]
+          }
+        ]
+        """.trimIndent()
+      )
+      val digPicked = codec.selectDigitalInstrument(
+        instrumentsArray = digInstArr,
+        activeId = 1,
+        activeLabel = "EUR/USD (Digital #1)",
+        direction = "PUT",
+        periodSec = 60,
+        spotPrice = 1.08867,
+        nowEpochSec = nowSec
+      )
+      org.junit.Assert.assertNotNull(digPicked)
+      assertEquals("do1A_SPT", digPicked?.instrumentId)
+      assertEquals(12L, digPicked?.instrumentIndex)
     }
 }

@@ -8,10 +8,14 @@ from app.connectors.base import BrokerConnector, ConnectorOrderResult
 
 INSTRUMENT_SPECS: Dict[str, Dict[str, float]] = {
     "EUR/USD": {"base": 1.08450, "vol": 0.00045, "payout": 0.85},
+    "EUR/USD-OTC": {"base": 1.08450, "vol": 0.00050, "payout": 0.87},
     "GBP/USD": {"base": 1.26820, "vol": 0.00060, "payout": 0.84},
+    "GBP/USD-OTC": {"base": 1.26820, "vol": 0.00065, "payout": 0.86},
     "USD/JPY": {"base": 153.420, "vol": 0.07500, "payout": 0.83},
+    "USD/JPY-OTC": {"base": 153.420, "vol": 0.08000, "payout": 0.85},
     "BTC/USD": {"base": 94250.0, "vol": 145.000, "payout": 0.80},
     "XAU/USD": {"base": 2642.50, "vol": 1.85000, "payout": 0.82},
+    "XAU/USD-OTC": {"base": 2642.50, "vol": 1.95000, "payout": 0.85},
 }
 
 TIMEFRAME_SECONDS: Dict[str, int] = {

@@ -909,6 +909,36 @@ class TestPurePythonEngines(unittest.TestCase):
                                 }
                             )
                         )
+                    elif mname == "get-initialization-data":
+                        await self._queue.put(
+                            json.dumps(
+                                {
+                                    "name": "initialization-data",
+                                    "request_id": rid,
+                                    "msg": {
+                                        "turbo": {
+                                            "actives": {
+                                                "1": {
+                                                    "id": 1,
+                                                    "name": "front.EURUSD",
+                                                    "enabled": True,
+                                                    "is_suspended": False,
+                                                    "option": {"profit": {"commission": 15}},
+                                                },
+                                                "76": {
+                                                    "id": 76,
+                                                    "name": "front.EURUSD-OTC",
+                                                    "enabled": True,
+                                                    "is_suspended": False,
+                                                    "option": {"profit": {"commission": 13}},
+                                                },
+                                            }
+                                        },
+                                        "binary": {"actives": {}},
+                                    },
+                                }
+                            )
+                        )
                     elif mname == "get-candles":
                         aid = body.get("active_id")
                         if self._reject_primary and aid == 1:
@@ -931,17 +961,29 @@ class TestPurePythonEngines(unittest.TestCase):
                         )
                     elif mname == "binary-options.open-option":
                         self.sent_open_bodies.append(body)
-                        self.practice_balance = round(self.practice_balance - float(body["price"]), 2)
-                        await self._queue.put(
-                            json.dumps(
-                                {
-                                    "name": "option-opened",
-                                    "request_id": rid,
-                                    "status": 2000,
-                                    "msg": {"id": 987654321, "value": 1.0865, "amount": body["price"]},
-                                }
+                        if int(body.get("active_id", 0)) == 1:
+                            await self._queue.put(
+                                json.dumps(
+                                    {
+                                        "name": "option-rejected",
+                                        "request_id": rid,
+                                        "status": 4101,
+                                        "msg": {"message": "Cannot purchase an option (the asset is not available at the moment)."},
+                                    }
+                                )
                             )
-                        )
+                        else:
+                            self.practice_balance = round(self.practice_balance - float(body["price"]), 2)
+                            await self._queue.put(
+                                json.dumps(
+                                    {
+                                        "name": "option-opened",
+                                        "request_id": rid,
+                                        "status": 2000,
+                                        "msg": {"id": 987654321, "value": 1.0865, "amount": body["price"]},
+                                    }
+                                )
+                            )
                     elif mname == "binary-options.get-option":
                         self.practice_balance = 8750.5 + 42.5
                         await self._queue.put(

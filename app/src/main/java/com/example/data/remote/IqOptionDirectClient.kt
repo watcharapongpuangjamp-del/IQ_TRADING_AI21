@@ -36,11 +36,42 @@ data class IqOptionOrderAck(
     val expiresAtSec: Long,
     val optionTypeId: Int,
     val activeId: Int,
-    val rejectedReason: String? = null
+    val rejectedReason: String? = null,
+    val activeLabel: String = "",
+    val profitPercent: Int = 85,
+    val isDigital: Boolean = false
 ) {
     val accepted: Boolean
         get() = rejectedReason == null && brokerOrderId.isNotBlank()
 }
+
+data class TradableActiveCandidate(
+    val activeId: Int,
+    val rawName: String,
+    val normalizedTicker: String,
+    val optionTypeId: Int,
+    val isOtc: Boolean,
+    val enabled: Boolean,
+    val isSuspended: Boolean,
+    val scheduleOpen: Boolean,
+    val profitPercent: Int
+) {
+    val isTradableNow: Boolean
+        get() = enabled && !isSuspended && scheduleOpen
+}
+
+data class InitializationSnapshot(
+    val fetchedAtMs: Long,
+    val candidates: List<TradableActiveCandidate>
+)
+
+data class DigitalInstrumentSelection(
+    val activeId: Int,
+    val instrumentId: String,
+    val instrumentIndex: Long,
+    val expirationSec: Long,
+    val activeLabel: String
+)
 
 data class IqOptionSettlement(
     val optionId: String,
@@ -88,27 +119,304 @@ object IqOptionProtocolCodec {
 
     val PRIMARY_ACTIVE_IDS: Map<String, Int> = mapOf(
         "EUR/USD" to 1,
+        "EUR/USD-OTC" to 76,
         "GBP/USD" to 5,
+        "GBP/USD-OTC" to 77,
         "USD/JPY" to 6,
+        "USD/JPY-OTC" to 79,
         "BTC/USD" to 816,
-        "XAU/USD" to 74
+        "XAU/USD" to 74,
+        "XAU/USD-OTC" to 829
     )
 
     val OTC_ACTIVE_IDS: Map<String, Int> = mapOf(
         "EUR/USD" to 76,
+        "EUR/USD-OTC" to 76,
         "GBP/USD" to 77,
+        "GBP/USD-OTC" to 77,
         "USD/JPY" to 79,
+        "USD/JPY-OTC" to 79,
         "BTC/USD" to 816,
-        "XAU/USD" to 829
+        "XAU/USD" to 829,
+        "XAU/USD-OTC" to 829
     )
+
+    fun normalizeTicker(rawName: String): String {
+        var clean = rawName.trim().uppercase()
+        for (prefix in listOf("FRONT.", "CRYPTO.", "FOREX.", "STOCKS.", "COMMODITIES.")) {
+            if (clean.startsWith(prefix)) {
+                clean = clean.removePrefix(prefix)
+            }
+        }
+        return clean.replace("/", "").replace("_", "").replace(" ", "")
+    }
+
+    fun isExplicitOtcInstrument(instrument: String): Boolean =
+        normalizeTicker(instrument).endsWith("-OTC")
 
     fun candidateActiveIds(instrument: String, cachedActiveId: Int? = null): List<Int> {
         val list = mutableListOf<Int>()
         if (cachedActiveId != null && cachedActiveId > 0) list.add(cachedActiveId)
-        PRIMARY_ACTIVE_IDS[instrument]?.let { if (it !in list) list.add(it) }
-        OTC_ACTIVE_IDS[instrument]?.let { if (it !in list) list.add(it) }
+        if (isExplicitOtcInstrument(instrument)) {
+            OTC_ACTIVE_IDS[instrument]?.let { if (it !in list) list.add(it) }
+        } else {
+            PRIMARY_ACTIVE_IDS[instrument]?.let { if (it !in list) list.add(it) }
+            OTC_ACTIVE_IDS[instrument]?.let { if (it !in list) list.add(it) }
+        }
         if (list.isEmpty()) list.add(1)
         return list
+    }
+
+    fun isWithinSchedule(scheduleArray: JSONArray?, nowEpochSec: Long): Boolean {
+        if (scheduleArray == null || scheduleArray.length() == 0) return true
+        for (i in 0 until scheduleArray.length()) {
+            var openSec = -1L
+            var closeSec = -1L
+            val pairArr = scheduleArray.optJSONArray(i)
+            if (pairArr != null && pairArr.length() >= 2) {
+                openSec = pairArr.optLong(0, -1L)
+                closeSec = pairArr.optLong(1, -1L)
+            } else {
+                val obj = scheduleArray.optJSONObject(i)
+                if (obj != null) {
+                    openSec = obj.optLong("open", -1L)
+                    closeSec = obj.optLong("close", -1L)
+                }
+            }
+            if (openSec > 10_000_000_000L) openSec /= 1000L
+            if (closeSec > 10_000_000_000L) closeSec /= 1000L
+            if (openSec > 0L && closeSec > openSec && nowEpochSec in openSec until closeSec) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun parseInitializationData(msgObj: JSONObject?, nowEpochSec: Long): InitializationSnapshot? {
+        if (msgObj == null) return null
+        val collected = mutableListOf<TradableActiveCandidate>()
+
+        fun parseBucket(bucketName: String, optionTypeId: Int) {
+            val bucket = msgObj.optJSONObject(bucketName) ?: return
+            val activesObj = bucket.optJSONObject("actives")
+            if (activesObj != null) {
+                val keys = activesObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val item = activesObj.optJSONObject(key) ?: continue
+                    extractActiveCandidate(item, key.toIntOrNull(), optionTypeId, nowEpochSec)?.let {
+                        collected.add(it)
+                    }
+                }
+            } else {
+                val activesArr = bucket.optJSONArray("actives") ?: return
+                for (i in 0 until activesArr.length()) {
+                    val item = activesArr.optJSONObject(i) ?: continue
+                    extractActiveCandidate(item, null, optionTypeId, nowEpochSec)?.let {
+                        collected.add(it)
+                    }
+                }
+            }
+        }
+
+        parseBucket("turbo", 3)
+        parseBucket("binary", 1)
+        if (collected.isEmpty()) return null
+        return InitializationSnapshot(
+            fetchedAtMs = System.currentTimeMillis(),
+            candidates = collected
+        )
+    }
+
+    private fun extractActiveCandidate(
+        item: JSONObject,
+        fallbackId: Int?,
+        optionTypeId: Int,
+        nowEpochSec: Long
+    ): TradableActiveCandidate? {
+        val activeId = item.optInt("id", fallbackId ?: -1)
+        if (activeId <= 0) return null
+        val rawName = item.optString("name", "").trim()
+        val normalized = normalizeTicker(rawName)
+        if (normalized.isBlank()) return null
+        val enabled = item.optBoolean("enabled", true)
+        val isSuspended = item.optBoolean("is_suspended", false)
+        val scheduleOpen = isWithinSchedule(item.optJSONArray("schedule"), nowEpochSec)
+        val commission = item.optJSONObject("option")
+            ?.optJSONObject("profit")
+            ?.optDouble("commission", Double.NaN)
+        val profitPercent = if (commission != null && !commission.isNaN() && commission in 0.0..75.0) {
+            (100.0 - commission).roundToInt().coerceIn(25, 99)
+        } else {
+            85
+        }
+        val isOtc = normalized.endsWith("-OTC")
+        return TradableActiveCandidate(
+            activeId = activeId,
+            rawName = rawName,
+            normalizedTicker = normalized,
+            optionTypeId = optionTypeId,
+            isOtc = isOtc,
+            enabled = enabled,
+            isSuspended = isSuspended,
+            scheduleOpen = scheduleOpen,
+            profitPercent = profitPercent
+        )
+    }
+
+    fun resolveTradableTargets(
+        instrument: String,
+        expirySeconds: Int,
+        initSnapshot: InitializationSnapshot?,
+        cachedActiveId: Int? = null,
+        fallbackProfitPercent: Int = 85
+    ): List<TradableActiveCandidate> {
+        val preferredType = if (expirySeconds <= 300) 3 else 1
+        val alternateType = if (preferredType == 3) 1 else 3
+        val baseTicker = normalizeTicker(instrument)
+        val explicitOtc = baseTicker.endsWith("-OTC")
+        val rootTicker = baseTicker.removeSuffix("-OTC")
+        val otcTicker = "$rootTicker-OTC"
+
+        val ordered = mutableListOf<TradableActiveCandidate>()
+        val seenKeys = HashSet<Pair<Int, Int>>()
+
+        fun addCandidate(c: TradableActiveCandidate) {
+            val key = c.activeId to c.optionTypeId
+            if (seenKeys.add(key)) ordered.add(c)
+        }
+
+        if (initSnapshot != null) {
+            val openMatches = initSnapshot.candidates.filter { it.isTradableNow }
+            if (explicitOtc) {
+                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
+                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
+            } else {
+                openMatches.filter { it.normalizedTicker == rootTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
+                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
+                openMatches.filter { it.normalizedTicker == rootTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
+                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
+            }
+        }
+
+        if (ordered.isEmpty()) {
+            val fallbackIds = candidateActiveIds(instrument, cachedActiveId)
+            val types = listOf(preferredType, alternateType)
+            for (optType in types) {
+                for (aid in fallbackIds) {
+                    val isOtc = OTC_ACTIVE_IDS[instrument] == aid && PRIMARY_ACTIVE_IDS[instrument] != aid
+                    addCandidate(
+                        TradableActiveCandidate(
+                            activeId = aid,
+                            rawName = if (isOtc) otcTicker else rootTicker,
+                            normalizedTicker = if (isOtc) otcTicker else rootTicker,
+                            optionTypeId = optType,
+                            isOtc = isOtc,
+                            enabled = true,
+                            isSuspended = false,
+                            scheduleOpen = true,
+                            profitPercent = fallbackProfitPercent
+                        )
+                    )
+                }
+            }
+        }
+        return ordered
+    }
+
+    fun summarizeOpenSupportedPairs(initSnapshot: InitializationSnapshot?): List<String> {
+        if (initSnapshot == null) return emptyList()
+        val openTickers = initSnapshot.candidates.filter { it.isTradableNow }.map { it.normalizedTicker }.toSet()
+        return SUPPORTED_INSTRUMENTS.mapNotNull { spec ->
+            val t = normalizeTicker(spec.symbol)
+            when {
+                t in openTickers -> spec.symbol
+                !t.endsWith("-OTC") && "$t-OTC" in openTickers -> "${spec.symbol} (OTC)"
+                else -> null
+            }
+        }.distinct()
+    }
+
+    fun isRetryableAvailabilityError(reason: String?): Boolean {
+        val lower = reason.orEmpty().lowercase()
+        return lower.contains("not available") ||
+            lower.contains("cannot purchase") ||
+            lower.contains("suspended") ||
+            lower.contains("closed") ||
+            lower.contains("expired") ||
+            lower.contains("disabled") ||
+            lower.contains("active") ||
+            lower.contains("commission") ||
+            lower.contains("profit")
+    }
+
+    fun selectDigitalInstrument(
+        instrumentsArray: JSONArray?,
+        activeId: Int,
+        activeLabel: String,
+        direction: String,
+        periodSec: Int,
+        spotPrice: Double,
+        nowEpochSec: Long
+    ): DigitalInstrumentSelection? {
+        if (instrumentsArray == null || instrumentsArray.length() == 0) return null
+        val dirLower = direction.trim().lowercase()
+        val buckets = mutableListOf<Triple<Long, Long, JSONObject>>()
+        for (i in 0 until instrumentsArray.length()) {
+            val item = instrumentsArray.optJSONObject(i) ?: continue
+            var exp = item.optLong("expiration", 0L)
+            if (exp > 10_000_000_000L) exp /= 1000L
+            val deadtime = item.optLong("deadtime", 30L).coerceAtLeast(10L)
+            if (exp <= nowEpochSec + deadtime) continue
+            val period = item.optLong("period", 60L)
+            val periodPenalty = kotlin.math.abs(period - periodSec.toLong())
+            buckets.add(Triple(periodPenalty, exp, item))
+        }
+        if (buckets.isEmpty()) return null
+        val sortedBuckets = buckets.sortedWith(compareBy<Triple<Long, Long, JSONObject>> { it.first }.thenBy { it.second })
+
+        for ((_, exp, bucket) in sortedBuckets) {
+            val dataArr = bucket.optJSONArray("data") ?: continue
+            var sptMatch: DigitalInstrumentSelection? = null
+            var nearestMatch: DigitalInstrumentSelection? = null
+            var bestStrikeDiff = Double.MAX_VALUE
+
+            for (j in 0 until dataArr.length()) {
+                val entry = dataArr.optJSONObject(j) ?: continue
+                val entryDir = entry.optString("direction", "").lowercase()
+                if (entryDir.isNotEmpty() && entryDir != dirLower) continue
+                val symbol = entry.optString("symbol", "")
+                    .ifBlank { entry.optString("instrument_id", "") }
+                    .trim()
+                if (symbol.isBlank()) continue
+                val idx = entry.optLong("instrument_index", bucket.optLong("index", 0L))
+                val candidate = DigitalInstrumentSelection(
+                    activeId = activeId,
+                    instrumentId = symbol,
+                    instrumentIndex = idx,
+                    expirationSec = exp,
+                    activeLabel = activeLabel
+                )
+                if (symbol.endsWith("SPT", ignoreCase = true)) {
+                    sptMatch = candidate
+                    break
+                }
+                val strike = entry.optString("strike", "").toDoubleOrNull()
+                    ?: entry.optDouble("strike", Double.NaN).takeIf { !it.isNaN() }
+                if (strike != null && spotPrice > 0.0) {
+                    val diff = kotlin.math.abs(strike - spotPrice)
+                    if (diff < bestStrikeDiff) {
+                        bestStrikeDiff = diff
+                        nearestMatch = candidate
+                    }
+                } else if (nearestMatch == null) {
+                    nearestMatch = candidate
+                }
+            }
+            if (sptMatch != null) return sptMatch
+            if (nearestMatch != null) return nearestMatch
+        }
+        return null
     }
 
     fun buildLoginPayload(email: String, password: String): String =
@@ -390,7 +698,16 @@ class IqOptionDirectClient(
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val pendingRequests = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val closedOptions = ConcurrentHashMap<String, JSONObject>()
+    private val closedPositions = ConcurrentHashMap<String, JSONObject>()
     private val activeIdCache = ConcurrentHashMap<String, Int>()
+    private val activeLabelCache = ConcurrentHashMap<String, String>()
+    private val digitalOrderMap = ConcurrentHashMap<String, Double>()
+
+    @Volatile
+    private var initSnapshot: InitializationSnapshot? = null
+
+    @Volatile
+    private var serverClockOffsetMs: Long = 0L
 
     @Volatile
     private var webSocket: WebSocket? = null
@@ -424,6 +741,18 @@ class IqOptionDirectClient(
     @Volatile
     var currentSessionId: String = ""
         private set
+
+    fun serverNowEpochSec(): Long =
+        ((System.currentTimeMillis() + serverClockOffsetMs) / 1000L).coerceAtLeast(1L)
+
+    fun resolvedActiveId(instrument: String): Int =
+        activeIdCache[instrument] ?: IqOptionProtocolCodec.PRIMARY_ACTIVE_IDS[instrument] ?: 1
+
+    fun resolvedActiveLabel(instrument: String): String =
+        activeLabelCache[instrument] ?: instrument
+
+    fun openSupportedInstrumentsHint(): List<String> =
+        IqOptionProtocolCodec.summarizeOpenSupportedPairs(initSnapshot)
 
     suspend fun signInAndConnect(
         email: String,
@@ -533,6 +862,9 @@ class IqOptionDirectClient(
             currentSessionId = "iq_mob_${UUID.randomUUID().toString().take(10)}"
             isConnected = true
 
+            // Preload market initialization schedule & payouts best-effort
+            runCatching { ensureInitializationData(force = true) }
+
             val latencyMs = ((System.nanoTime() - startedNs) / 1_000_000.0).coerceAtLeast(1.0)
             IqOptionAuthOutcome.Success(
                 ssid = ssid,
@@ -626,6 +958,13 @@ class IqOptionDirectClient(
 
         val name = frame.optString("name", "")
         when (name) {
+            "timeSync" -> {
+                val rawTime = frame.optLong("msg", 0L)
+                if (rawTime > 0L) {
+                    val serverMs = if (rawTime > 10_000_000_000L) rawTime else rawTime * 1000L
+                    serverClockOffsetMs = serverMs - System.currentTimeMillis()
+                }
+            }
             "profile" -> {
                 val msg = frame.optJSONObject("msg") ?: return
                 val balances = msg.optJSONArray("balances") ?: return
@@ -641,6 +980,26 @@ class IqOptionDirectClient(
                     ?: msg.opt("option_id")?.toString()?.takeIf { it.isNotBlank() && it != "null" }
                 if (optId != null) {
                     closedOptions[optId] = msg
+                }
+            }
+            "position-changed" -> {
+                val msg = frame.optJSONObject("msg") ?: return
+                if (msg.optString("status", "").equals("closed", ignoreCase = true)) {
+                    msg.opt("id")?.toString()?.takeIf { it.isNotBlank() && it != "null" }?.let { pid ->
+                        closedPositions[pid] = msg
+                    }
+                    msg.opt("external_id")?.toString()?.takeIf { it.isNotBlank() && it != "null" }?.let { eid ->
+                        closedPositions[eid] = msg
+                    }
+                    val orderIds = msg.optJSONObject("raw_event")?.optJSONArray("order_ids")
+                    if (orderIds != null) {
+                        for (i in 0 until orderIds.length()) {
+                            val oid = orderIds.opt(i)?.toString()
+                            if (!oid.isNullOrBlank()) {
+                                closedPositions[oid] = msg
+                            }
+                        }
+                    }
                 }
             }
             "candle-generated" -> {
@@ -698,6 +1057,25 @@ class IqOptionDirectClient(
         return sendWsRaw("sendMessage", envelope, timeoutMs = timeoutMs)
     }
 
+    private suspend fun ensureInitializationData(force: Boolean = false): InitializationSnapshot? {
+        val current = initSnapshot
+        val nowMs = System.currentTimeMillis()
+        if (!force && current != null && (nowMs - current.fetchedAtMs) < 45_000L) {
+            return current
+        }
+        for (ver in listOf("3.0", "1.0")) {
+            val resp = runCatching {
+                sendMessage("get-initialization-data", JSONObject(), version = ver, timeoutMs = 6_000L)
+            }.getOrNull() ?: continue
+            val parsed = IqOptionProtocolCodec.parseInitializationData(resp.optJSONObject("msg"), serverNowEpochSec())
+            if (parsed != null) {
+                initSnapshot = parsed
+                return parsed
+            }
+        }
+        return current
+    }
+
     private suspend fun fetchPracticeBalanceInternal(): PracticeBalanceInfo? {
         runCatching {
             val balBody = JSONObject()
@@ -731,9 +1109,36 @@ class IqOptionDirectClient(
         count: Int = 120
     ): Result<List<Candle>> = runCatching {
         if (!isConnected) throw IllegalStateException("IQ Option Practice ยังไม่ได้เชื่อมต่อ")
-        val nowSec = System.currentTimeMillis() / 1000L
-        val candidates = IqOptionProtocolCodec.candidateActiveIds(instrument, activeIdCache[instrument])
-        for (activeId in candidates) {
+        val initSnap = runCatching { ensureInitializationData(force = false) }.getOrNull()
+        val nowSec = serverNowEpochSec()
+
+        val preferredTargets = IqOptionProtocolCodec.resolveTradableTargets(
+            instrument = instrument,
+            expirySeconds = timeframeSec,
+            initSnapshot = initSnap,
+            cachedActiveId = activeIdCache[instrument]
+        )
+        val orderedIds = mutableListOf<Pair<Int, String>>()
+        val seen = HashSet<Int>()
+        for (target in preferredTargets) {
+            if (seen.add(target.activeId)) {
+                val label = if (target.isOtc && !IqOptionProtocolCodec.isExplicitOtcInstrument(instrument)) {
+                    "$instrument (OTC #${target.activeId})"
+                } else {
+                    instrument
+                }
+                orderedIds.add(target.activeId to label)
+            }
+        }
+        for (aid in IqOptionProtocolCodec.candidateActiveIds(instrument, activeIdCache[instrument])) {
+            if (seen.add(aid)) {
+                val isOtcFallback = IqOptionProtocolCodec.OTC_ACTIVE_IDS[instrument] == aid &&
+                    IqOptionProtocolCodec.PRIMARY_ACTIVE_IDS[instrument] != aid
+                orderedIds.add(aid to if (isOtcFallback) "$instrument (OTC #$aid)" else instrument)
+            }
+        }
+
+        for ((activeId, label) in orderedIds) {
             val body = JSONObject()
                 .put("active_id", activeId)
                 .put("size", timeframeSec)
@@ -744,6 +1149,7 @@ class IqOptionDirectClient(
             val parsed = IqOptionProtocolCodec.parseCandlesArray(msgObj?.optJSONArray("candles"))
             if (parsed.isNotEmpty()) {
                 activeIdCache[instrument] = activeId
+                activeLabelCache[instrument] = label
                 return@runCatching parsed
             }
         }
@@ -805,36 +1211,216 @@ class IqOptionDirectClient(
             )
         }
 
-        val activeId = activeIdCache[instrument]
-            ?: IqOptionProtocolCodec.PRIMARY_ACTIVE_IDS[instrument]
-            ?: 1
-        val nowSec = System.currentTimeMillis() / 1000L
-        val (expiredSec, optionTypeId) = IqOptionProtocolCodec.computeExpirationTimestamp(nowSec, expirySeconds)
         val spec = SUPPORTED_INSTRUMENTS.firstOrNull { it.symbol == instrument } ?: SUPPORTED_INSTRUMENTS.first()
-        val profitPercent = (spec.payoutRate * 100.0).roundToInt()
+        val defaultProfit = (spec.payoutRate * 100.0).roundToInt()
 
-        val body = IqOptionProtocolCodec.buildOpenOptionBody(
-            practiceBalanceId = balId,
-            activeId = activeId,
-            optionTypeId = optionTypeId,
-            direction = direction,
-            expiredEpochSec = expiredSec,
-            amount = amount,
-            profitPercent = profitPercent
+        var snap = runCatching { ensureInitializationData(force = false) }.getOrNull()
+        val triedKeys = HashSet<Pair<Int, Int>>()
+        var targets = IqOptionProtocolCodec.resolveTradableTargets(
+            instrument = instrument,
+            expirySeconds = expirySeconds,
+            initSnapshot = snap,
+            cachedActiveId = activeIdCache[instrument],
+            fallbackProfitPercent = defaultProfit
         )
 
-        val resp = sendMessage("binary-options.open-option", body, version = "1.0")
-        val ack = IqOptionProtocolCodec.parseOpenOptionResponse(
-            frame = resp,
-            expiredEpochSec = expiredSec,
-            optionTypeId = optionTypeId,
-            activeId = activeId,
-            fallbackEntryPrice = fallbackEntryPrice
-        )
-        if (ack.accepted) {
-            refreshPracticeBalance()
+        var lastRejectedAck: IqOptionOrderAck? = null
+        var refreshedOnce = false
+        var idx = 0
+        while (idx < targets.size) {
+            val target = targets[idx]
+            idx++
+            val key = target.activeId to target.optionTypeId
+            if (!triedKeys.add(key)) continue
+
+            val effectiveExpirySec = if (target.optionTypeId == 1) max(expirySeconds, 360) else min(expirySeconds, 300)
+            val nowSec = serverNowEpochSec()
+            val (expiredSec, optionTypeId) = IqOptionProtocolCodec.computeExpirationTimestamp(nowSec, effectiveExpirySec)
+            val body = IqOptionProtocolCodec.buildOpenOptionBody(
+                practiceBalanceId = balId,
+                activeId = target.activeId,
+                optionTypeId = optionTypeId,
+                direction = direction,
+                expiredEpochSec = expiredSec,
+                amount = amount,
+                profitPercent = target.profitPercent
+            )
+            val resp = sendMessage("binary-options.open-option", body, version = "1.0")
+            val ack = IqOptionProtocolCodec.parseOpenOptionResponse(
+                frame = resp,
+                expiredEpochSec = expiredSec,
+                optionTypeId = optionTypeId,
+                activeId = target.activeId,
+                fallbackEntryPrice = fallbackEntryPrice
+            )
+            val targetLabel = if (target.isOtc && !IqOptionProtocolCodec.isExplicitOtcInstrument(instrument)) {
+                "$instrument (OTC #${target.activeId})"
+            } else {
+                instrument
+            }
+
+            if (ack.accepted) {
+                activeIdCache[instrument] = target.activeId
+                activeLabelCache[instrument] = targetLabel
+                refreshPracticeBalance()
+                return@runCatching ack.copy(
+                    activeLabel = targetLabel,
+                    profitPercent = target.profitPercent
+                )
+            }
+
+            lastRejectedAck = ack.copy(activeLabel = targetLabel)
+            if (!IqOptionProtocolCodec.isRetryableAvailabilityError(ack.rejectedReason)) {
+                return@runCatching lastRejectedAck
+            }
+
+            if (!refreshedOnce) {
+                refreshedOnce = true
+                val freshSnap = runCatching { ensureInitializationData(force = true) }.getOrNull()
+                if (freshSnap != null) {
+                    snap = freshSnap
+                    val freshTargets = IqOptionProtocolCodec.resolveTradableTargets(
+                        instrument = instrument,
+                        expirySeconds = expirySeconds,
+                        initSnapshot = freshSnap,
+                        cachedActiveId = null,
+                        fallbackProfitPercent = defaultProfit
+                    )
+                    if (freshTargets.isNotEmpty()) {
+                        targets = targets + freshTargets
+                    }
+                }
+            }
         }
-        ack
+
+        // Classic Turbo/Binary unavailable right now -> probe IQ Option Digital Options fallback
+        val digitalAck = runCatching {
+            tryPlaceDigitalOption(
+                balId = balId,
+                instrument = instrument,
+                direction = direction,
+                amount = amount,
+                expirySeconds = expirySeconds,
+                fallbackEntryPrice = fallbackEntryPrice
+            )
+        }.getOrNull()
+
+        if (digitalAck != null && digitalAck.accepted) {
+            activeIdCache[instrument] = digitalAck.activeId
+            activeLabelCache[instrument] = digitalAck.activeLabel
+            refreshPracticeBalance()
+            return@runCatching digitalAck
+        }
+
+        val openHints = IqOptionProtocolCodec.summarizeOpenSupportedPairs(snap)
+        val hintText = if (openHints.isNotEmpty()) {
+            " • คู่ที่เปิดเทรดได้ตอนนี้: ${openHints.take(5).joinToString(", ")}"
+        } else {
+            ""
+        }
+        val baseReject = lastRejectedAck?.rejectedReason
+            ?: digitalAck?.rejectedReason
+            ?: "สินทรัพย์ $instrument ปิดชั่วคราวบน IQ Option"
+
+        (lastRejectedAck ?: IqOptionOrderAck(
+            brokerOrderId = "",
+            entryPrice = fallbackEntryPrice,
+            expiresAtSec = serverNowEpochSec() + expirySeconds,
+            optionTypeId = if (expirySeconds <= 300) 3 else 1,
+            activeId = resolvedActiveId(instrument)
+        )).copy(rejectedReason = "$baseReject$hintText")
+    }
+
+    private suspend fun tryPlaceDigitalOption(
+        balId: Long,
+        instrument: String,
+        direction: String,
+        amount: Double,
+        expirySeconds: Int,
+        fallbackEntryPrice: Double
+    ): IqOptionOrderAck? {
+        val underlyingResp = sendMessage(
+            "digital-option-instruments.get-underlying-list",
+            JSONObject().put("filter_suspended", true),
+            version = "1.0",
+            timeoutMs = 5_000L
+        )
+        val underlyingArr = underlyingResp.optJSONObject("msg")?.optJSONArray("underlying") ?: return null
+        val baseTicker = IqOptionProtocolCodec.normalizeTicker(instrument)
+        val explicitOtc = baseTicker.endsWith("-OTC")
+        val rootTicker = baseTicker.removeSuffix("-OTC")
+        val otcTicker = "$rootTicker-OTC"
+
+        val candidateUnderlyings = mutableListOf<Pair<Int, String>>()
+        for (pass in 0..1) {
+            for (i in 0 until underlyingArr.length()) {
+                val item = underlyingArr.optJSONObject(i) ?: continue
+                if (item.optBoolean("is_suspended", false)) continue
+                val aid = item.optInt("active_id", -1)
+                if (aid <= 0) continue
+                val name = IqOptionProtocolCodec.normalizeTicker(item.optString("name", ""))
+                val matches = when {
+                    explicitOtc -> pass == 0 && name == otcTicker
+                    pass == 0 -> name == rootTicker
+                    else -> name == otcTicker
+                }
+                if (matches) {
+                    val label = if (name.endsWith("-OTC") && !explicitOtc) "$instrument (Digital OTC #$aid)" else "$instrument (Digital #$aid)"
+                    candidateUnderlyings.add(aid to label)
+                }
+            }
+        }
+
+        val nowSec = serverNowEpochSec()
+        for ((aid, label) in candidateUnderlyings) {
+            val instResp = sendMessage(
+                "digital-option-instruments.get-instruments",
+                JSONObject()
+                    .put("instrument_type", "digital-option")
+                    .put("asset_id", aid),
+                version = "1.0",
+                timeoutMs = 5_000L
+            )
+            val instArr = instResp.optJSONObject("msg")?.optJSONArray("instruments")
+            val picked = IqOptionProtocolCodec.selectDigitalInstrument(
+                instrumentsArray = instArr,
+                activeId = aid,
+                activeLabel = label,
+                direction = direction,
+                periodSec = expirySeconds,
+                spotPrice = fallbackEntryPrice,
+                nowEpochSec = nowSec
+            ) ?: continue
+
+            val roundedAmount = (amount * 100.0).roundToLong() / 100.0
+            val amountStr = if (roundedAmount % 1.0 == 0.0) roundedAmount.toLong().toString() else roundedAmount.toString()
+            val placeBody = JSONObject()
+                .put("user_balance_id", balId)
+                .put("instrument_id", picked.instrumentId)
+                .put("amount", amountStr)
+                .put("asset_id", aid)
+                .put("instrument_index", picked.instrumentIndex)
+
+            val placeResp = sendMessage("digital-options.place-digital-option", placeBody, version = "1.0", timeoutMs = 8_000L)
+            val statusCode = placeResp.optInt("status", 0)
+            val msg = placeResp.optJSONObject("msg")
+            val digId = msg?.opt("id")?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+            if (statusCode < 4000 && digId != null) {
+                digitalOrderMap[digId] = roundedAmount
+                return IqOptionOrderAck(
+                    brokerOrderId = digId,
+                    entryPrice = fallbackEntryPrice,
+                    expiresAtSec = picked.expirationSec,
+                    optionTypeId = 8,
+                    activeId = aid,
+                    rejectedReason = null,
+                    activeLabel = label,
+                    profitPercent = 85,
+                    isDigital = true
+                )
+            }
+        }
+        return null
     }
 
     suspend fun queryOptionResult(
@@ -848,7 +1434,42 @@ class IqOptionDirectClient(
                 return@runCatching it
             }
         }
+        closedPositions[optionId]?.let { pos ->
+            parseDigitalPositionSettlement(optionId, pos, stake, fallbackEntryPrice)?.let {
+                refreshPracticeBalance()
+                return@runCatching it
+            }
+        }
         if (!isConnected) return@runCatching null
+
+        if (digitalOrderMap.containsKey(optionId)) {
+            val balId = practiceBalanceId ?: return@runCatching null
+            val histResp = sendMessage(
+                "portfolio.get-history-positions",
+                JSONObject()
+                    .put("user_balance_id", balId)
+                    .put("instrument_types", JSONArray().put("digital-option"))
+                    .put("limit", 15),
+                version = "2.0",
+                timeoutMs = 6_000L
+            )
+            val posArr = histResp.optJSONObject("msg")?.optJSONArray("positions")
+            if (posArr != null) {
+                for (i in 0 until posArr.length()) {
+                    val pos = posArr.optJSONObject(i) ?: continue
+                    val extId = pos.opt("external_id")?.toString()
+                    val pid = pos.opt("id")?.toString()
+                    val orderIds = pos.optJSONObject("raw_event")?.optJSONArray("order_ids")?.toString().orEmpty()
+                    if (extId == optionId || pid == optionId || orderIds.contains(optionId)) {
+                        parseDigitalPositionSettlement(optionId, pos, stake, fallbackEntryPrice)?.let {
+                            refreshPracticeBalance()
+                            return@runCatching it
+                        }
+                    }
+                }
+            }
+            return@runCatching null
+        }
 
         val numericId = optionId.toLongOrNull()
         val body = JSONObject().apply {
@@ -863,11 +1484,41 @@ class IqOptionDirectClient(
         settled
     }
 
+    private fun parseDigitalPositionSettlement(
+        optionId: String,
+        pos: JSONObject,
+        fallbackStake: Double,
+        fallbackEntryPrice: Double
+    ): IqOptionSettlement? {
+        val status = pos.optString("status", "").lowercase()
+        if (status != "closed") return null
+        val invest = pos.optDouble("invest", Double.NaN).takeIf { !it.isNaN() && it > 0.0 } ?: fallbackStake
+        val closeProfit = pos.optDouble("close_profit", Double.NaN)
+        val rawPnl = when {
+            !closeProfit.isNaN() -> closeProfit - invest
+            !pos.optDouble("pnl", Double.NaN).isNaN() -> pos.optDouble("pnl", 0.0)
+            else -> 0.0
+        }
+        val roundedPnl = (rawPnl * 100.0).roundToLong() / 100.0
+        val openQ = pos.optDouble("open_quote", Double.NaN).takeIf { !it.isNaN() && it > 0.0 } ?: fallbackEntryPrice
+        val closeQ = pos.optDouble("close_quote", Double.NaN).takeIf { !it.isNaN() && it > 0.0 } ?: openQ
+        return IqOptionSettlement(
+            optionId = optionId,
+            won = roundedPnl >= 0.0,
+            isDraw = kotlin.math.abs(roundedPnl) < 0.01,
+            pnl = roundedPnl,
+            entryPrice = openQ,
+            exitPrice = closeQ
+        )
+    }
+
     fun disconnect() {
         isConnected = false
         currentSsid = ""
         practiceBalanceId = null
         currentSessionId = ""
+        initSnapshot = null
+        serverClockOffsetMs = 0L
         tickListener = null
         disconnectListener = null
         failPendingRequests("Disconnected")

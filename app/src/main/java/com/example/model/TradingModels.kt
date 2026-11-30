@@ -450,10 +450,14 @@ data class InstrumentSpec(
 
 val SUPPORTED_INSTRUMENTS = listOf(
     InstrumentSpec("EUR/USD", "Forex", 1.08450, 0.00045, 0.85, 5),
+    InstrumentSpec("EUR/USD-OTC", "OTC", 1.08450, 0.00050, 0.87, 5),
     InstrumentSpec("GBP/USD", "Forex", 1.26820, 0.00060, 0.84, 5),
+    InstrumentSpec("GBP/USD-OTC", "OTC", 1.26820, 0.00065, 0.86, 5),
     InstrumentSpec("USD/JPY", "Forex", 153.420, 0.075, 0.83, 3),
+    InstrumentSpec("USD/JPY-OTC", "OTC", 153.420, 0.080, 0.85, 3),
     InstrumentSpec("BTC/USD", "Crypto", 94250.0, 145.0, 0.80, 2),
-    InstrumentSpec("XAU/USD", "Commodity", 2642.50, 1.85, 0.82, 2)
+    InstrumentSpec("XAU/USD", "Commodity", 2642.50, 1.85, 0.82, 2),
+    InstrumentSpec("XAU/USD-OTC", "OTC", 2642.50, 1.95, 0.85, 2)
 )
 
 data class StrategyModuleSummary(

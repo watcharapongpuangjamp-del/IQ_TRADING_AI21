@@ -27,19 +27,59 @@ IQ_WS_URL = "wss://iqoption.com/echo/websocket"
 
 PRIMARY_ACTIVE_IDS: Dict[str, int] = {
     "EUR/USD": 1,
+    "EUR/USD-OTC": 76,
     "GBP/USD": 5,
+    "GBP/USD-OTC": 77,
     "USD/JPY": 6,
+    "USD/JPY-OTC": 79,
     "BTC/USD": 816,
     "XAU/USD": 74,
+    "XAU/USD-OTC": 829,
 }
 
 OTC_ACTIVE_IDS: Dict[str, int] = {
     "EUR/USD": 76,
+    "EUR/USD-OTC": 76,
     "GBP/USD": 77,
+    "GBP/USD-OTC": 77,
     "USD/JPY": 79,
+    "USD/JPY-OTC": 79,
     "BTC/USD": 816,
     "XAU/USD": 829,
+    "XAU/USD-OTC": 829,
 }
+
+
+def normalize_iq_ticker(raw_name: str) -> str:
+    clean = (raw_name or "").strip().upper()
+    for prefix in ("FRONT.", "CRYPTO.", "FOREX.", "STOCKS.", "COMMODITIES."):
+        if clean.startswith(prefix):
+            clean = clean[len(prefix):]
+    return clean.replace("/", "").replace("_", "").replace(" ", "")
+
+
+def is_within_iq_schedule(schedule: Any, now_epoch_sec: int) -> bool:
+    if not isinstance(schedule, list) or len(schedule) == 0:
+        return True
+    for item in schedule:
+        open_s, close_s = -1, -1
+        if isinstance(item, list) and len(item) >= 2:
+            try:
+                open_s, close_s = int(item[0]), int(item[1])
+            except (TypeError, ValueError):
+                continue
+        elif isinstance(item, dict):
+            try:
+                open_s, close_s = int(item.get("open", -1)), int(item.get("close", -1))
+            except (TypeError, ValueError):
+                continue
+        if open_s > 10_000_000_000:
+            open_s //= 1000
+        if close_s > 10_000_000_000:
+            close_s //= 1000
+        if 0 < open_s <= now_epoch_sec < close_s:
+            return True
+    return False
 
 
 class TwoFactorRequiredError(RuntimeError):
@@ -266,6 +306,8 @@ class IQOptionBrokerConnector(BrokerConnector):
         self._closed_options: Dict[str, Dict[str, Any]] = {}
         self._latest_candles: Dict[Tuple[int, int], List[Dict[str, float]]] = {}
         self._active_id_cache: Dict[str, int] = dict(PRIMARY_ACTIVE_IDS)
+        self._init_snapshot: Optional[Dict[str, Any]] = None
+        self._server_offset_ms: int = 0
         self._orders: Dict[str, ConnectorOrderResult] = {}
         self._order_meta: Dict[str, Dict[str, Any]] = {}
 
@@ -538,7 +580,15 @@ class IQOptionBrokerConnector(BrokerConnector):
 
                 event_name = str(frame.get("name", ""))
                 msg = frame.get("msg")
-                if event_name == "profile" and isinstance(msg, dict):
+                if event_name == "timeSync":
+                    try:
+                        raw_t = int(msg or 0)
+                        if raw_t > 0:
+                            srv_ms = raw_t if raw_t > 10_000_000_000 else raw_t * 1000
+                            self._server_offset_ms = srv_ms - int(time.time() * 1000)
+                    except (TypeError, ValueError):
+                        pass
+                elif event_name == "profile" and isinstance(msg, dict):
                     balances = msg.get("balances")
                     if isinstance(balances, list):
                         try:
@@ -665,19 +715,137 @@ class IQOptionBrokerConnector(BrokerConnector):
         self._currency = cur
         return round(self._balance, 2)
 
+    def _server_now_sec(self) -> int:
+        return max(1, int(time.time() + (self._server_offset_ms / 1000.0)))
+
+    async def _ensure_init_data(self, force: bool = False) -> Optional[Dict[str, Any]]:
+        now = time.time()
+        if not force and self._init_snapshot and (now - float(self._init_snapshot.get("fetched_at", 0.0))) < 45.0:
+            return self._init_snapshot
+        for ver in ("3.0", "1.0"):
+            try:
+                resp = await self._send_message("get-initialization-data", {}, version=ver, timeout=min(self._timeout_seconds, 5.0))
+                msg = resp.get("msg")
+                if isinstance(msg, dict) and (msg.get("turbo") or msg.get("binary")):
+                    candidates = self._parse_init_candidates(msg, self._server_now_sec())
+                    if candidates:
+                        self._init_snapshot = {"fetched_at": now, "candidates": candidates}
+                        return self._init_snapshot
+            except Exception:
+                continue
+        return self._init_snapshot
+
+    @staticmethod
+    def _parse_init_candidates(msg: Dict[str, Any], now_sec: int) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for bucket_name, opt_type in (("turbo", 3), ("binary", 1)):
+            bucket = msg.get(bucket_name)
+            if not isinstance(bucket, dict):
+                continue
+            actives = bucket.get("actives")
+            items: List[Tuple[Optional[str], Dict[str, Any]]] = []
+            if isinstance(actives, dict):
+                items = [(str(k), v) for k, v in actives.items() if isinstance(v, dict)]
+            elif isinstance(actives, list):
+                items = [(None, v) for v in actives if isinstance(v, dict)]
+            for key_str, item in items:
+                try:
+                    aid = int(item.get("id") or key_str or 0)
+                except (TypeError, ValueError):
+                    continue
+                if aid <= 0:
+                    continue
+                norm = normalize_iq_ticker(str(item.get("name", "")))
+                if not norm:
+                    continue
+                enabled = bool(item.get("enabled", True))
+                suspended = bool(item.get("is_suspended", False))
+                sched_ok = is_within_iq_schedule(item.get("schedule"), now_sec)
+                comm = (((item.get("option") or {}).get("profit") or {}).get("commission"))
+                try:
+                    profit_pct = max(25, min(99, int(round(100.0 - float(comm))))) if comm is not None else 85
+                except (TypeError, ValueError):
+                    profit_pct = 85
+                out.append(
+                    {
+                        "active_id": aid,
+                        "ticker": norm,
+                        "option_type_id": opt_type,
+                        "is_otc": norm.endswith("-OTC"),
+                        "tradable": enabled and (not suspended) and sched_ok,
+                        "profit_percent": profit_pct,
+                    }
+                )
+        return out
+
+    def _resolve_targets(self, instrument: str, expiry_seconds: int, fallback_profit: int = 85) -> List[Dict[str, Any]]:
+        pref_type = 3 if expiry_seconds <= 300 else 1
+        alt_type = 1 if pref_type == 3 else 3
+        base = normalize_iq_ticker(instrument)
+        explicit_otc = base.endswith("-OTC")
+        root = base[:-4] if explicit_otc else base
+        otc = f"{root}-OTC"
+
+        ordered: List[Dict[str, Any]] = []
+        seen: set[Tuple[int, int]] = set()
+
+        def _add(item: Dict[str, Any]) -> None:
+            k = (int(item["active_id"]), int(item["option_type_id"]))
+            if k not in seen:
+                seen.add(k)
+                ordered.append(item)
+
+        snap = self._init_snapshot
+        if snap and snap.get("candidates"):
+            open_list = [c for c in snap["candidates"] if c.get("tradable")]
+            if explicit_otc:
+                for c in open_list:
+                    if c["ticker"] == otc and c["option_type_id"] == pref_type:
+                        _add(c)
+                for c in open_list:
+                    if c["ticker"] == otc and c["option_type_id"] == alt_type:
+                        _add(c)
+            else:
+                for t_type, tick in ((pref_type, root), (pref_type, otc), (alt_type, root), (alt_type, otc)):
+                    for c in open_list:
+                        if c["ticker"] == tick and c["option_type_id"] == t_type:
+                            _add(c)
+
+        if not ordered:
+            fallback_ids = (
+                [OTC_ACTIVE_IDS.get(instrument, 76)]
+                if explicit_otc
+                else [self._active_id_cache.get(instrument, PRIMARY_ACTIVE_IDS.get(instrument, 1)), OTC_ACTIVE_IDS.get(instrument, 76)]
+            )
+            for opt_type in (pref_type, alt_type):
+                for aid in fallback_ids:
+                    is_otc = aid == OTC_ACTIVE_IDS.get(instrument) and aid != PRIMARY_ACTIVE_IDS.get(instrument)
+                    _add(
+                        {
+                            "active_id": aid,
+                            "ticker": otc if is_otc else root,
+                            "option_type_id": opt_type,
+                            "is_otc": is_otc,
+                            "tradable": True,
+                            "profit_percent": fallback_profit,
+                        }
+                    )
+        return ordered
+
     async def get_candles(self, instrument: str, timeframe: str, limit: int = 80) -> List[Dict[str, float]]:
         if not self._connected:
             raise ConnectionError("IQ Option Practice broker is not connected.")
         tf_sec = 60 if timeframe == "1m" else (300 if timeframe == "5m" else 900)
-        candidates = [
+        await self._ensure_init_data(force=False)
+        targets = self._resolve_targets(instrument, tf_sec)
+        candidates = [int(t["active_id"]) for t in targets] + [
             self._active_id_cache.get(instrument, PRIMARY_ACTIVE_IDS.get(instrument, 1)),
             OTC_ACTIVE_IDS.get(instrument, 76),
         ]
-        # Deduplicate while preserving order
         seen: set[int] = set()
         unique_candidates = [cid for cid in candidates if not (cid in seen or seen.add(cid))]
 
-        now_sec = int(time.time())
+        now_sec = self._server_now_sec()
         for active_id in unique_candidates:
             resp = await self._send_message(
                 "get-candles",
@@ -733,14 +901,15 @@ class IQOptionBrokerConnector(BrokerConnector):
                 f"Insufficient IQ Option Practice balance (${current_bal:,.2f}) for stake ${amount:,.2f}."
             )
 
-        active_id = self._active_id_cache.get(instrument, PRIMARY_ACTIVE_IDS.get(instrument, 1))
-        now_sec = int(time.time())
-        expired, option_type_id = compute_iq_expiration_timestamp(now_sec, expiry_seconds)
+        await self._ensure_init_data(force=False)
         spec = INSTRUMENT_SPECS.get(instrument, INSTRUMENT_SPECS["EUR/USD"])
-        profit_percent = int(round(float(spec["payout"]) * 100))
+        default_profit = int(round(float(spec["payout"]) * 100))
+        targets = self._resolve_targets(instrument, expiry_seconds, default_profit)
 
+        corr = correlation_id or f"corr_{uuid.uuid4().hex[:10]}"
         latest_price = 0.0
-        cached = self._latest_candles.get((active_id, 60))
+        first_aid = int(targets[0]["active_id"]) if targets else PRIMARY_ACTIVE_IDS.get(instrument, 1)
+        cached = self._latest_candles.get((first_aid, 60))
         if cached:
             latest_price = float(cached[-1]["close"])
         else:
@@ -749,28 +918,58 @@ class IQOptionBrokerConnector(BrokerConnector):
             except Exception:
                 latest_price = 0.0
 
-        resp = await self._send_message(
-            "binary-options.open-option",
-            {
-                "user_balance_id": self._practice_balance_id,
-                "active_id": active_id,
-                "option_type_id": option_type_id,
-                "direction": direction.lower(),
-                "expired": expired,
-                "price": round(float(amount), 2),
-                "profit_percent": profit_percent,
-            },
-            version="1.0",
-        )
+        tried: set[Tuple[int, int]] = set()
+        refreshed_once = False
+        last_err_detail = "Broker rejected Practice order."
+        idx = 0
+        while idx < len(targets):
+            target = targets[idx]
+            idx += 1
+            aid = int(target["active_id"])
+            opt_pref = int(target["option_type_id"])
+            if (aid, opt_pref) in tried:
+                continue
+            tried.add((aid, opt_pref))
 
-        status_code = int(resp.get("status", 0) or 0)
-        msg = resp.get("msg")
-        msg_dict = msg if isinstance(msg, dict) else {}
-        option_id = msg_dict.get("id") or msg_dict.get("option_id")
-        corr = correlation_id or f"corr_{uuid.uuid4().hex[:10]}"
+            eff_expiry = max(expiry_seconds, 360) if opt_pref == 1 else min(expiry_seconds, 300)
+            now_sec = self._server_now_sec()
+            expired, option_type_id = compute_iq_expiration_timestamp(now_sec, eff_expiry)
+            profit_percent = int(target.get("profit_percent") or default_profit)
 
-        if (status_code and status_code >= 4000) or option_id is None:
-            err_detail = str(msg_dict.get("message") or msg_dict.get("reason") or msg or "Broker rejected Practice order.")
+            resp = await self._send_message(
+                "binary-options.open-option",
+                {
+                    "user_balance_id": self._practice_balance_id,
+                    "active_id": aid,
+                    "option_type_id": option_type_id,
+                    "direction": direction.lower(),
+                    "expired": expired,
+                    "price": round(float(amount), 2),
+                    "profit_percent": profit_percent,
+                },
+                version="1.0",
+            )
+
+            status_code = int(resp.get("status", 0) or 0)
+            msg = resp.get("msg")
+            msg_dict = msg if isinstance(msg, dict) else {}
+            option_id = msg_dict.get("id") or msg_dict.get("option_id")
+            if not (status_code and status_code >= 4000) and option_id is not None:
+                self._active_id_cache[instrument] = aid
+                break
+
+            last_err_detail = str(msg_dict.get("message") or msg_dict.get("reason") or msg or "Broker rejected Practice order.")
+            lower_err = last_err_detail.lower()
+            if not any(k in lower_err for k in ("not available", "cannot purchase", "suspended", "closed", "expired", "disabled", "profit")):
+                option_id = None
+                break
+            option_id = None
+            if not refreshed_once:
+                refreshed_once = True
+                await self._ensure_init_data(force=True)
+                targets = targets + self._resolve_targets(instrument, expiry_seconds, default_profit)
+
+        if option_id is None:
             order_id = f"iq_rej_{uuid.uuid4().hex[:10]}"
             result = ConnectorOrderResult(
                 order_id=order_id,
@@ -778,7 +977,7 @@ class IQOptionBrokerConnector(BrokerConnector):
                 entry_price=latest_price,
                 exit_price=0.0,
                 pnl=0.0,
-                message=self._redact(err_detail),
+                message=self._redact(last_err_detail),
                 lifecycle_state="REJECTED",
                 settlement_outcome=None,
                 broker_order_id=None,

@@ -448,13 +448,15 @@ class TradingViewModel(
                 if (iqCandlesRes.isSuccess) {
                     val iqCandles = iqCandlesRes.getOrThrow()
                     if (iqCandles.size >= 20) {
+                        val activeLabel = iqOptionClient.resolvedActiveLabel(instrument)
                         localRepository.cacheCandles(instrument, tf.code, iqCandles)
                         applyAnalysis(iqCandles, StreamTransportMode.IQ_OPTION_WS, null)
                         _livePracticeSession.update {
                             it?.copy(
                                 connected = true,
                                 marketPrice = iqCandles.last().close,
-                                isRealBrokerSession = true
+                                isRealBrokerSession = true,
+                                statusDetail = "IQ Option WS เชื่อมต่อตลาด $activeLabel แล้ว"
                             )
                         }
                         _terminalState.update {
@@ -1104,16 +1106,17 @@ class TradingViewModel(
                 )
                 _livePracticeSession.update { it?.copy(practiceBalance = updatedPracticeBal) }
 
+                val routedLabel = ack.activeLabel.ifBlank { strategy.instrument }
                 val iqTradeId = "iq_${ack.brokerOrderId}"
                 val pendingIqTrade = TradeRecord(
                     id = iqTradeId,
                     userId = currentUserId,
-                    instrument = strategy.instrument,
+                    instrument = routedLabel,
                     timeframe = _terminalState.value.selectedTimeframe.code,
                     direction = directionToUse.name,
                     mode = ExecutionMode.SIMULATION.name,
                     amount = strategy.tradeAmount,
-                    payoutRate = spec.payoutRate,
+                    payoutRate = ack.profitPercent / 100.0,
                     entryPrice = ack.entryPrice,
                     exitPrice = 0.0,
                     status = TradeStatus.OPEN.name,
@@ -1122,14 +1125,14 @@ class TradingViewModel(
                     marketRegime = snapshot.regime.name,
                     confidenceScore = currentSignal.confidenceScore,
                     calibratedProbability = currentSignal.calibratedProbability,
-                    explanation = "${currentSignal.explanation} [IQ Practice #${ack.brokerOrderId} | Model: $modelTag]"
+                    explanation = "${currentSignal.explanation} [IQ Practice #${ack.brokerOrderId} | $routedLabel | Model: $modelTag]"
                 )
                 localRepository.createTrade(pendingIqTrade)
 
                 val meta = PendingIqTradeMeta(
                     localTradeId = iqTradeId,
                     brokerOrderId = ack.brokerOrderId,
-                    instrument = strategy.instrument,
+                    instrument = routedLabel,
                     direction = directionToUse,
                     amount = strategy.tradeAmount,
                     entryPrice = ack.entryPrice,
@@ -1147,13 +1150,13 @@ class TradingViewModel(
                     isSignal = true,
                     title = "IQ OPTION PRACTICE • ${directionToUse.name}",
                     lines = listOf(
-                        "${strategy.instrument} #$${ack.brokerOrderId} • $${format2(strategy.tradeAmount)}",
+                        "$routedLabel #${ack.brokerOrderId} • $${format2(strategy.tradeAmount)}",
                         "เข้า ${formatPrice(ack.entryPrice)} • ยอดคงเหลือ $${format2(updatedPracticeBal)}"
                     )
                 )
                 finishPipeline(
                     ExecutionStage.RESULT_VERIFICATION,
-                    "เปิดออเดอร์ IQ Option Practice #${ack.brokerOrderId} แล้ว — รอผลหมดอายุ"
+                    "เปิดออเดอร์ IQ Option Practice $routedLabel #${ack.brokerOrderId} แล้ว — รอผลหมดอายุ"
                 )
                 viewModelScope.launch { watchIqOptionSettlement(meta) }
                 return
