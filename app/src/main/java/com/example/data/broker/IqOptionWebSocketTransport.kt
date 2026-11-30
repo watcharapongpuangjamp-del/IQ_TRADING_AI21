@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -174,7 +175,7 @@ class IqOptionWebSocketTransport(
         const val DEFAULT_ENDPOINT = "wss://iqoption.com/echo/websocket"
 
         internal fun isAllowedEndpoint(value: String): Boolean = runCatching {
-            val url = HttpUrl.get(value)
+            val url = value.toHttpUrl()
             url.isHttps &&
                 url.host == "iqoption.com" &&
                 url.encodedPath == "/echo/websocket" &&
