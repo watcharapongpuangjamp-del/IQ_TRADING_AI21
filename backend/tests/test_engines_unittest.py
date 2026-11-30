@@ -85,6 +85,13 @@ class TestPurePythonEngines(unittest.TestCase):
         valid, reason = MarketIntelligenceEngine.validate_candles(candles)
         self.assertTrue(valid, reason)
 
+        # A later backtest/history request must grow a cache previously initialized
+        # with a smaller limit rather than silently returning only the old cache size.
+        expanded = asyncio.run(self.connector.get_candles("EUR/USD", "1m", limit=120))
+        self.assertEqual(len(expanded), 120)
+        expanded_valid, expanded_reason = MarketIntelligenceEngine.validate_candles(expanded)
+        self.assertTrue(expanded_valid, expanded_reason)
+
     def test_market_intelligence_inspects_corruption_duplicates_and_gaps(self) -> None:
         candles = asyncio.run(self.connector.get_candles("EUR/USD", "1m", limit=30))
         bad = [dict(c) for c in candles]
