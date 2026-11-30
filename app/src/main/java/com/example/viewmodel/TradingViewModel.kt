@@ -1275,9 +1275,21 @@ class TradingViewModel(
 
     private suspend fun runTradePipeline(forcedDirection: TradeDirection?, isAuto: Boolean) {
         if (_terminalState.value.isOrderInFlight) return
-        if (_backendHealth.value.connected && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
-            finishPipeline(ExecutionStage.IDLE, "Cripsy Practice Market Terminal เป็นโหมด READ-ONLY — ปิดการส่งคำสั่งทุกชนิด")
-            return
+        val isCripsyPractice = _backendHealth.value.connected &&
+            _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)
+        if (isCripsyPractice) {
+            val session = practiceSession.value
+            if (!session.isAuthenticated || !session.connected ||
+                !session.accountType.equals("PRACTICE", ignoreCase = true) ||
+                session.connectionMode != PracticeConnectionMode.HYBRID_BACKEND
+            ) {
+                finishPipeline(ExecutionStage.IDLE, "Cripsy Practice ยังไม่ยืนยันบัญชี Practice — ปิดคำสั่งซื้อขาย")
+                return
+            }
+            if (isAuto) {
+                finishPipeline(ExecutionStage.IDLE, "Cripsy Phase C1 เปิดเฉพาะ Manual Trade; Auto Trade ยังปิดอยู่")
+                return
+            }
         }
         _terminalState.update { it.copy(isOrderInFlight = true, executionStage = ExecutionStage.MARKET_DATA) }
 
@@ -1545,7 +1557,7 @@ class TradingViewModel(
                         direction = directionToUse.name,
                         amount = strategy.tradeAmount,
                         expiry_seconds = executionExpirySeconds,
-                        mode = mode.name,
+                        mode = if (isCripsyPractice) ExecutionMode.DEMO.name else mode.name,
                         idempotency_key = UUID.randomUUID().toString()
                     )
                 )
