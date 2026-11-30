@@ -1,5 +1,7 @@
 package com.example.data.broker
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -8,14 +10,21 @@ import org.json.JSONObject
  * Read-only protocol handshake based on the message dispatch behavior in
  * iqair-1.0.0/iqair/ws/client.py and request builders in iqair-1.0.0/iqair/api.py.
  *
- * A successful result means only that the SSID was accepted, timeSync was observed,
- * and the profile advertised a PRACTICE (type 4) balance. It does not yet mean that
- * a balance amount/currency or market-data stream has been verified.
+ * The protocol has no verified broker response-correlation contract in this
+ * milestone. Therefore this class serializes exchanges and never runs concurrent
+ * requests on the same socket. Unknown asynchronous events are ignored, but
+ * terminal connection/authentication events fail the exchange closed.
+ *
+ * A successful result means only that an SSID-associated profile and a valid
+ * timeSync event were observed, and the profile advertised one PRACTICE balance.
+ * It does not prove order capability or an actively selected trading account.
  */
 class IqOptionReadOnlySessionProtocol(
     private val transport: IqOptionWebSocketTransport,
     private val timeoutMillis: Long = DEFAULT_RESPONSE_TIMEOUT_MILLIS
 ) {
+    private val exchangeMutex = Mutex()
+
     data class ProfileBalance(
         val balanceId: String,
         val type: Int
@@ -47,73 +56,115 @@ class IqOptionReadOnlySessionProtocol(
      * Sends the SSID using the package's "ssid" channel and waits for both the
      * profile push and timeSync. The two events may arrive in either order.
      */
-    suspend fun authenticateSession(ssid: String): ProfileSnapshot = withTimeout(timeoutMillis) {
-        require(ssid.isNotBlank()) { "Session identifier is missing." }
-        check(transport.state == IqOptionWebSocketTransport.State.OPEN) {
-            "WebSocket must be open before SSID authentication."
-        }
+    suspend fun authenticateSession(ssid: String): ProfileSnapshot =
+        exchangeMutex.withLock {
+            withTimeout(timeoutMillis) {
+                require(ssid.isNotBlank()) { "Session identifier is missing." }
+                checkTransportOpen("WebSocket must be open before SSID authentication.")
 
-        transport.send("ssid", ssid)
-        var timeSyncSeen = false
-        var profile: ProfileSnapshot? = null
+                transport.send("ssid", ssid)
+                var timeSyncSeen = false
+                var profile: ProfileSnapshot? = null
 
-        while (!timeSyncSeen || profile == null) {
-            val frame = JSONObject(transport.receive())
-            when (frame.optString("name")) {
-                "timeSync" -> {
-                    val timestamp = frame.opt("msg")
-                    require(timestamp != null && timestamp.toString().isNotBlank() && timestamp.toString() != "0") {
-                        "Invalid timeSync event."
+                while (!timeSyncSeen || profile == null) {
+                    checkTransportOpen("WebSocket closed during authentication.")
+                    val frame = JSONObject(transport.receive())
+                    when (frame.optString("name")) {
+                        "timeSync" -> {
+                            require(parseTimeSyncTimestamp(frame) != null) {
+                                "Invalid timeSync event."
+                            }
+                            timeSyncSeen = true
+                        }
+                        "profile" -> {
+                            profile = parseProfileMessage(frame)
+                        }
+                        "connection-state" -> {
+                            throwIfTerminalConnectionState(frame)
+                        }
                     }
-                    timeSyncSeen = true
                 }
-                "profile" -> {
-                    profile = parseProfileMessage(frame)
-                }
-                "connection-state" -> {
-                    val state = frame.optJSONObject("msg")?.optString("state").orEmpty()
-                    if (state == "auth_failed" || state == "disconnected") {
-                        throw IllegalStateException("Broker rejected or closed the authenticated session.")
-                    }
-                }
+
+                val verifiedProfile = profile
+                    ?: throw IllegalStateException("Authenticated profile was not received.")
+                verifiedProfile.requireSinglePracticeBalance()
+                verifiedProfile
             }
         }
-        val verifiedProfile = profile ?: throw IllegalStateException("Authenticated profile was not received.")
-        verifiedProfile.requireSinglePracticeBalance()
-        verifiedProfile
-    }
 
     /**
      * Sends the exact get-balances request used by iqair 1.0.0 and waits for a
      * balances event. The caller must compare the returned balanceId with the
      * verified type-4 profile balance before displaying amount/currency.
+     *
+     * The broker response correlation schema has not been proven. This method
+     * consequently permits only one outstanding protocol exchange per instance.
      */
-    suspend fun requestBalances(): List<BalanceSnapshot> = withTimeout(timeoutMillis) {
-        check(transport.state == IqOptionWebSocketTransport.State.OPEN) {
-            "Authenticated WebSocket transport is not open."
-        }
-        transport.send(
-            "sendMessage",
-            JSONObject()
-                .put("name", "get-balances")
-                .put("version", "1.0")
-        )
+    suspend fun requestBalances(): List<BalanceSnapshot> =
+        exchangeMutex.withLock {
+            withTimeout(timeoutMillis) {
+                checkTransportOpen("Authenticated WebSocket transport is not open.")
+                transport.send(
+                    "sendMessage",
+                    JSONObject()
+                        .put("name", "get-balances")
+                        .put("version", "1.0")
+                )
 
-        while (true) {
-            val frame = JSONObject(transport.receive())
-            if (frame.optString("name") == "balances") {
-                return@withTimeout parseBalancesMessage(frame)
+                while (true) {
+                    checkTransportOpen("WebSocket closed while waiting for balances.")
+                    val frame = JSONObject(transport.receive())
+                    when (frame.optString("name")) {
+                        "balances" -> return@withTimeout parseBalancesMessage(frame)
+                        "connection-state" -> throwIfTerminalConnectionState(frame)
+                    }
+                }
+                @Suppress("UNREACHABLE_CODE")
+                emptyList()
             }
         }
-        @Suppress("UNREACHABLE_CODE")
-        emptyList()
+
+    private fun checkTransportOpen(message: String) {
+        check(transport.state == IqOptionWebSocketTransport.State.OPEN) { message }
     }
 
     companion object {
         const val DEFAULT_RESPONSE_TIMEOUT_MILLIS = 12_000L
         const val PRACTICE_BALANCE_TYPE = 4
 
+        /**
+         * Returns a positive finite broker timestamp, otherwise null. Do not accept
+         * arbitrary non-empty strings such as "unknown" as proof of time synchronization.
+         */
+        internal fun parseTimeSyncTimestamp(frame: JSONObject): Double? {
+            if (frame.optString("name") != "timeSync") return null
+            val raw = frame.opt("msg") ?: return null
+            if (raw == JSONObject.NULL) return null
+            val timestamp = raw.toString().toDoubleOrNull() ?: return null
+            return timestamp.takeIf { it.isFinite() && it > 0.0 }
+        }
+
+        /** Authentication/transport terminal states invalidate the current session. */
+        internal fun isTerminalConnectionState(frame: JSONObject): Boolean {
+            if (frame.optString("name") != "connection-state") return false
+            val state = frame.optJSONObject("msg")?.optString("state").orEmpty()
+            return state.equals("auth_failed", ignoreCase = true) ||
+                state.equals("disconnected", ignoreCase = true) ||
+                state.equals("closed", ignoreCase = true)
+        }
+
+        internal fun throwIfTerminalConnectionState(frame: JSONObject) {
+            if (isTerminalConnectionState(frame)) {
+                throw IllegalStateException(
+                    "Broker rejected authentication or closed the active session."
+                )
+            }
+        }
+
         internal fun parseProfileMessage(frame: JSONObject): ProfileSnapshot {
+            require(frame.optString("name") == "profile") {
+                "Unexpected message while parsing broker profile."
+            }
             var payload = frame.optJSONObject("msg")
                 ?: throw IllegalArgumentException("Profile message payload is missing.")
             payload = payload.optJSONObject("result") ?: payload
@@ -131,6 +182,9 @@ class IqOptionReadOnlySessionProtocol(
         }
 
         internal fun parseBalancesMessage(frame: JSONObject): List<BalanceSnapshot> {
+            require(frame.optString("name") == "balances") {
+                "Unexpected message while parsing broker balances."
+            }
             val array = frame.optJSONArray("msg")
                 ?: throw IllegalArgumentException("Balances response payload is not an array.")
             return array.toBalanceSnapshots()
@@ -164,7 +218,7 @@ class IqOptionReadOnlySessionProtocol(
                 require(id.isNotBlank() && amount.isFinite() && amount >= 0.0) {
                     "Balance response entry has invalid ID or amount."
                 }
-                require(currency.matches(Regex("[A-Z]{3}"))) {
+                require(currency.matches(Regex("^[A-Z]{3}$"))) {
                     "Balance response currency is invalid."
                 }
                 BalanceSnapshot(id, amount, currency)
