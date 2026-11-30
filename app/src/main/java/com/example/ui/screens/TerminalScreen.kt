@@ -98,7 +98,8 @@ fun TerminalScreen(
     onSelectMlModel: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     backendConnectorName: String = "",
-    backendCapabilities: List<String> = emptyList()
+    backendCapabilities: List<String> = emptyList(),
+    onRefreshCripsyMarketData: () -> Unit = {}
 ) {
     val tradingColors = LocalTradingColors.current
     val isCripsyConnector = backendConnected && backendConnectorName.contains("cripsy", ignoreCase = true)
@@ -276,6 +277,76 @@ fun TerminalScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = tradingColors.warning
                         )
+                    }
+                }
+            }
+        }
+
+        // Cripsy Phase B4: native Broker catalog and read-only market snapshot.
+        if (isCripsyReadOnly) {
+            item {
+                Surface(
+                    color = tradingColors.surfaceElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, tradingColors.cyan.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth().testTag("cripsy_market_terminal")
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("BROKER MARKET DATA • PRACTICE", fontWeight = FontWeight.Bold, color = tradingColors.cyan)
+                                Text("ข้อมูลอ่านจาก Cripsy Native API เท่านั้น", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = onRefreshCripsyMarketData, enabled = !terminalState.cripsyMarketLoading) {
+                                Text(if (terminalState.cripsyMarketLoading) "กำลังโหลด..." else "Refresh")
+                            }
+                        }
+                        if (terminalState.cripsyAssets.isNotEmpty()) {
+                            Text("Asset Catalog (${terminalState.cripsyAssets.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                terminalState.cripsyAssets.take(60).forEach { asset ->
+                                    FilterChip(
+                                        selected = asset.symbol == terminalState.selectedInstrument,
+                                        enabled = asset.status.equals("Open", ignoreCase = true),
+                                        onClick = {
+                                            onSelectInstrument(asset.symbol)
+                                            onRefreshCripsyMarketData()
+                                        },
+                                        label = { Text("${asset.symbol} • ${asset.status}") },
+                                        modifier = Modifier.testTag("cripsy_asset_${asset.symbol}")
+                                    )
+                                }
+                            }
+                        } else {
+                            Text("ยังไม่ได้รับ Asset Catalog จาก Broker", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        val status = terminalState.cripsyAssetStatus?.status ?: "ยังไม่ตรวจสอบ"
+                        val payout = terminalState.cripsyPayout?.let { "${String.format("%.1f", it.profit_percent)}% • ${it.expiration_seconds}s" } ?: "ไม่พร้อมใช้งาน"
+                        val latestTick = terminalState.cripsyTicks.lastOrNull()
+                        Text("Asset: ${terminalState.selectedInstrument}  |  Market: $status", style = MaterialTheme.typography.bodySmall)
+                        Text("Payout: $payout", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = latestTick?.let { "Tick: ${it.price}  Bid: ${it.bid ?: "—"}  Ask: ${it.ask ?: "—"}" } ?: "Tick: ไม่มี Tick ในช่วงเวลาที่ร้องขอ",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                        )
+                        terminalState.cripsyMarketError?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = tradingColors.warning)
+                        }
+                        terminalState.cripsyMarketUpdatedAtMillis?.let {
+                            Text("Updated: ${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(it))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text("READ-ONLY • ไม่ส่งคำสั่งซื้อขาย • ไม่ใช้ข้อมูลจำลอง", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tradingColors.warning)
                     }
                 }
             }
