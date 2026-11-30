@@ -19,6 +19,8 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -93,6 +95,7 @@ fun StrategyRiskScreen(
     // Strategy editable state synced from local SQLite
     var strategyName by remember(strategy.id, strategy.updatedAtMillis) { mutableStateOf(strategy.name) }
     var tradeAmount by remember(strategy.id, strategy.updatedAtMillis) { mutableDoubleStateOf(strategy.tradeAmount) }
+    var durationInput by remember(strategy.id, strategy.updatedAtMillis) { mutableStateOf(strategy.expirySeconds.toString()) }
     var rsiPeriod by remember(strategy.id, strategy.updatedAtMillis) { mutableIntStateOf(strategy.rsiPeriod) }
     var rsiOversold by remember(strategy.id, strategy.updatedAtMillis) { mutableIntStateOf(strategy.rsiOversold) }
     var rsiOverbought by remember(strategy.id, strategy.updatedAtMillis) { mutableIntStateOf(strategy.rsiOverbought) }
@@ -113,6 +116,7 @@ fun StrategyRiskScreen(
     LaunchedEffect(strategy) {
         strategyName = strategy.name
         tradeAmount = strategy.tradeAmount
+        durationInput = strategy.expirySeconds.toString()
         rsiPeriod = strategy.rsiPeriod
         rsiOversold = strategy.rsiOversold
         rsiOverbought = strategy.rsiOverbought
@@ -240,6 +244,20 @@ fun StrategyRiskScreen(
                                 onValueChange = { tradeAmount = it.roundToInt().toDouble() }
                             )
 
+                            OutlinedTextField(
+                                value = durationInput,
+                                onValueChange = { value ->
+                                    if (value.length <= 5 && value.all(Char::isDigit)) durationInput = value
+                                },
+                                label = { Text("Duration / Expiry (วินาที)") },
+                                supportingText = {
+                                    Text("กรอกได้ 60–3600 วินาที • Classic Binary ที่ยืนยันแล้วในขณะนี้รองรับ 900 วินาทีเท่านั้น")
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("strategy_duration_seconds_input")
+                            )
+
                             LabeledSlider(
                                 title = "เกณฑ์ความมั่นใจขั้นต่ำ (Min Confidence)",
                                 valueText = "$minConfidence%",
@@ -321,6 +339,7 @@ fun StrategyRiskScreen(
                                         strategy.copy(
                                             name = strategyName.ifBlank { "Custom Strategy" },
                                             tradeAmount = tradeAmount.coerceIn(1.0, maxTradeAmount),
+                                            expirySeconds = durationInput.toIntOrNull()?.coerceIn(60, 3600) ?: strategy.expirySeconds,
                                             rsiPeriod = rsiPeriod,
                                             rsiOversold = rsiOversold,
                                             rsiOverbought = rsiOverbought,
