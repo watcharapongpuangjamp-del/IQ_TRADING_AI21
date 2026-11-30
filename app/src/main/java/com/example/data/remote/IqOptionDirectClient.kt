@@ -1238,13 +1238,20 @@ class IqOptionDirectClient(
             )
         }
 
+        val requestedExpirySeconds = when (investmentMode) {
+            TradingInvestmentMode.BLITZ -> 60
+            TradingInvestmentMode.BINARY -> 360
+            TradingInvestmentMode.DIGITAL -> 300
+            TradingInvestmentMode.FUTURE -> error("FUTURE mode is blocked above")
+        }
+
         if (investmentMode == TradingInvestmentMode.DIGITAL) {
             val digitalAck = tryPlaceDigitalOption(
                 balId = balId,
                 instrument = instrument,
                 direction = direction,
                 amount = amount,
-                expirySeconds = expirySeconds,
+                expirySeconds = requestedExpirySeconds,
                 fallbackEntryPrice = fallbackEntryPrice
             )
             if (digitalAck == null || !digitalAck.accepted) {
@@ -1269,7 +1276,7 @@ class IqOptionDirectClient(
         val triedKeys = HashSet<Pair<Int, Int>>()
         var targets = IqOptionProtocolCodec.resolveTradableTargets(
             instrument = instrument,
-            expirySeconds = expirySeconds,
+            expirySeconds = requestedExpirySeconds,
             initSnapshot = snap,
             cachedActiveId = activeIdCache[instrument],
             fallbackProfitPercent = defaultProfit,
@@ -1291,7 +1298,7 @@ class IqOptionDirectClient(
             val key = target.activeId to target.optionTypeId
             if (!triedKeys.add(key)) continue
 
-            val effectiveExpirySec = if (target.optionTypeId == 1) max(expirySeconds, 360) else min(expirySeconds, 300)
+            val effectiveExpirySec = if (target.optionTypeId == 1) max(requestedExpirySeconds, 360) else min(requestedExpirySeconds, 300)
             val nowSec = serverNowEpochSec()
             val (expiredSec, optionTypeId) = IqOptionProtocolCodec.computeExpirationTimestamp(nowSec, effectiveExpirySec)
             val body = IqOptionProtocolCodec.buildOpenOptionBody(
@@ -1339,7 +1346,7 @@ class IqOptionDirectClient(
                     snap = freshSnap
                     val freshTargets = IqOptionProtocolCodec.resolveTradableTargets(
                         instrument = instrument,
-                        expirySeconds = expirySeconds,
+                        expirySeconds = requestedExpirySeconds,
                         initSnapshot = freshSnap,
                         cachedActiveId = null,
                         fallbackProfitPercent = defaultProfit,
@@ -1362,7 +1369,6 @@ class IqOptionDirectClient(
             ""
         }
         val baseReject = lastRejectedAck?.rejectedReason
-            ?: digitalAck?.rejectedReason
             ?: "สินทรัพย์ $instrument ปิดชั่วคราวบน IQ Option"
 
         (lastRejectedAck ?: IqOptionOrderAck(
