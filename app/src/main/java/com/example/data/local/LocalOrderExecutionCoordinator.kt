@@ -93,6 +93,10 @@ class LocalOrderExecutionCoordinator(
         )
     }
 
+    /** Recover in-flight submissions after process death; never sends a broker request. */
+    suspend fun recoverInterruptedSubmissions(): Int =
+        ledger.recoverInterruptedSubmissions(nowMillis())
+
     suspend fun recordBrokerAccepted(localOrderId: String, brokerOrderId: String): Boolean {
         require(brokerOrderId.isNotBlank()) { "Broker order ID is required" }
         val now = nowMillis()
