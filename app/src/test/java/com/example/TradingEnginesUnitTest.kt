@@ -1177,40 +1177,26 @@ class TradingEnginesUnitTest {
 
         assertEquals(listOf(1, 76), codec.candidateActiveIds("EUR/USD"))
 
-        // Contract mode controls expiry independently from the chart timeframe.
-        assertEquals(
-            60,
-            codec.requestedExpirySecondsForMode(
-                com.example.model.TradingInvestmentMode.BLITZ,
-                900
-            )
-        )
-        assertEquals(
-            900,
-            codec.requestedExpirySecondsForMode(
-                com.example.model.TradingInvestmentMode.BINARY,
-                900
-            )
-        )
-        assertEquals(
-            300,
-            codec.requestedExpirySecondsForMode(
-                com.example.model.TradingInvestmentMode.DIGITAL,
-                300
-            )
-        )
-
-        for (unsupportedBinaryExpiry in listOf(60, 300)) {
-            val rejected = runCatching {
+        // Phase C1 is Binary-only. Chart timeframe must not change the contract expiry.
+        for (chartTimeframeExpiry in listOf(60, 300, 900)) {
+            assertEquals(
+                900,
                 codec.requestedExpirySecondsForMode(
                     com.example.model.TradingInvestmentMode.BINARY,
-                    unsupportedBinaryExpiry
+                    chartTimeframeExpiry
                 )
-            }.isFailure
-            assertTrue(
-                "Binary must reject ${unsupportedBinaryExpiry}s instead of silently changing expiry",
-                rejected
             )
+        }
+
+        for (deferredMode in listOf(
+            com.example.model.TradingInvestmentMode.BLITZ,
+            com.example.model.TradingInvestmentMode.DIGITAL,
+            com.example.model.TradingInvestmentMode.FUTURE
+        )) {
+            val rejected = runCatching {
+                codec.requestedExpirySecondsForMode(deferredMode, 900)
+            }.isFailure
+            assertTrue("Deferred mode ${deferredMode.name} must be blocked in Phase C1", rejected)
         }
     }
 }
