@@ -24,7 +24,7 @@ class InMemoryBrokerCookieJar : CookieJar {
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> =
         synchronized(lock) {
-            cookiesByHost[url.host].orEmpty().filter { it.matches(url) && !it.hasExpired() }
+            cookiesByHost[url.host].orEmpty().filter { it.matches(url) && it.expiresAt > System.currentTimeMillis() }
         }
 
     fun findCookie(name: String): String? = synchronized(lock) {
