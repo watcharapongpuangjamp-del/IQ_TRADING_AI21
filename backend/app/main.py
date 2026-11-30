@@ -1,7 +1,9 @@
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import hmac
 import re
+import time
 from typing import Dict, List
 
 from dataclasses import asdict, replace
@@ -58,6 +60,8 @@ from app.schemas import (
     OrderLifecycleEventResponse,
     OrderSubmitRequest,
     OrderSubmitResponse,
+    PracticeLoginRequest,
+    PracticeSessionResponse,
     PromoteModelRequest,
     ReconcileSummaryResponse,
     ReplayEvaluationResponse,
@@ -120,7 +124,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         ensure_schema_migrations(engine)
-        if settings.broker_adapter.strip().lower() == "http":
+        if settings.broker_adapter.strip().lower() in ("http", "iqoption"):
             await connector.connect()
         db = SessionLocal()
         try:
@@ -128,13 +132,13 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         finally:
             db.close()
         yield
-        if settings.broker_adapter.strip().lower() == "http":
+        if settings.broker_adapter.strip().lower() in ("http", "iqoption"):
             await connector.disconnect()
 
     application = FastAPI(
         title=settings.app_name,
-        version="9.0.0",
-        description="IQ Trading AI Hybrid FastAPI Backend (Phase 9 Broker Contract & Hardening)",
+        version="10.0.0",
+        description="IQ Trading AI Hybrid FastAPI Backend (Practice Auth, ML Inference & Broker Contract)",
         lifespan=lifespan,
     )
 
@@ -144,6 +148,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     application.state.replay_engine = replay_engine
     application.state.ml_inference = ml_inference
     application.state.execution_engine = execution_engine
+    application.state.practice_authenticated = isinstance(connector, IQOptionBrokerConnector) and connector.connected
+    application.state.practice_email_masked = connector.email_masked if isinstance(connector, IQOptionBrokerConnector) else "practice@local"
     if custom_settings is not None:
         application.dependency_overrides[get_settings] = lambda: custom_settings
 
@@ -1062,6 +1068,150 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             instrument=target_instrument,
         )
         return BrokerDryRunResponse(**report)
+
+    @application.post(
+        "/api/v1/auth/practice-login",
+        response_model=PracticeSessionResponse,
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Authentication"],
+    )
+    async def practice_login(
+        payload: PracticeLoginRequest,
+        db: Session = Depends(get_db),
+    ) -> PracticeSessionResponse:
+        nonlocal connector
+        email = payload.email.strip()
+        if "@" not in email or "." not in email.split("@", 1)[-1]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please enter a valid email address for Practice sign-in.",
+            )
+        if not payload.password.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Password is required for Practice account sign-in.",
+            )
+
+        t0 = time.perf_counter()
+        practice_connector = IQOptionBrokerConnector(
+            email=email,
+            password=payload.password,
+            balance_mode="PRACTICE",
+            initial_balance=payload.reset_balance or 10000.0,
+        )
+        await practice_connector.connect()
+        connector = practice_connector
+        application.state.connector = practice_connector
+        execution_engine.set_connector(practice_connector)
+        application.state.practice_authenticated = True
+        application.state.practice_email_masked = practice_connector.email_masked
+
+        # Keep execution strictly locked to SIMULATION / PRACTICE
+        state = TradeExecutionEngine.get_or_create_state(db)
+        state.execution_mode = ExecutionMode.SIMULATION.value
+        db.commit()
+
+        tick = await practice_connector.get_market_data("EUR/USD")
+        balance = await practice_connector.get_balance()
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return PracticeSessionResponse(
+            authenticated=True,
+            connected=practice_connector.connected,
+            email_masked=practice_connector.email_masked,
+            account_type="PRACTICE",
+            connector_name=practice_connector.name,
+            balance=balance,
+            latency_ms=latency_ms,
+            market_price=float(tick.get("price", 0.0)),
+            simulation_locked=True,
+            session_id=practice_connector.session_id,
+            status_detail=f"Practice session active for {practice_connector.email_masked} (SIMULATION locked).",
+            checked_at=datetime.now(timezone.utc),
+        )
+
+    @application.get(
+        "/api/v1/auth/practice-status",
+        response_model=PracticeSessionResponse,
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Authentication"],
+    )
+    async def get_practice_status() -> PracticeSessionResponse:
+        t0 = time.perf_counter()
+        connected = bool(connector.connected)
+        market_price = 0.0
+        balance = 0.0
+        if connected:
+            try:
+                tick = await connector.get_market_data("EUR/USD")
+                market_price = float(tick.get("price", 0.0))
+                balance = float(await connector.get_balance())
+            except Exception:
+                connected = False
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        email_masked = (
+            connector.email_masked
+            if isinstance(connector, IQOptionBrokerConnector)
+            else getattr(application.state, "practice_email_masked", "practice@local")
+        )
+        session_id = connector.session_id if isinstance(connector, IQOptionBrokerConnector) else ""
+        authenticated = bool(getattr(application.state, "practice_authenticated", False) and connected)
+        return PracticeSessionResponse(
+            authenticated=authenticated,
+            connected=connected,
+            email_masked=email_masked,
+            account_type="PRACTICE",
+            connector_name=connector.name,
+            balance=balance,
+            latency_ms=latency_ms,
+            market_price=market_price,
+            simulation_locked=True,
+            session_id=session_id,
+            status_detail=(
+                f"Practice connected ({connector.name}, balance ${balance:,.2f})."
+                if authenticated
+                else "No active IQ Option Practice login; default simulation connector active."
+            ),
+            checked_at=datetime.now(timezone.utc),
+        )
+
+    @application.post(
+        "/api/v1/auth/practice-logout",
+        response_model=PracticeSessionResponse,
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Authentication"],
+    )
+    async def practice_logout(db: Session = Depends(get_db)) -> PracticeSessionResponse:
+        nonlocal connector
+        try:
+            if isinstance(connector, IQOptionBrokerConnector):
+                await connector.disconnect()
+        except Exception:
+            pass
+        fallback = SimulationConnector(initial_balance=10000.0)
+        connector = fallback
+        application.state.connector = fallback
+        execution_engine.set_connector(fallback)
+        application.state.practice_authenticated = False
+        application.state.practice_email_masked = "practice@local"
+
+        state = TradeExecutionEngine.get_or_create_state(db)
+        state.execution_mode = ExecutionMode.SIMULATION.value
+        db.commit()
+
+        return PracticeSessionResponse(
+            authenticated=False,
+            connected=fallback.connected,
+            email_masked="practice@local",
+            account_type="PRACTICE",
+            connector_name=fallback.name,
+            balance=await fallback.get_balance(),
+            latency_ms=0.5,
+            market_price=0.0,
+            simulation_locked=True,
+            session_id="",
+            status_detail="Signed out of Practice Broker session; reverted to local SimulationConnector.",
+            checked_at=datetime.now(timezone.utc),
+        )
 
     @application.websocket("/ws/market/{instrument:path}")
     async def market_stream(

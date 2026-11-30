@@ -41,8 +41,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.engine.LocalMlModelEngine
 import com.example.model.DriftStatus
+import com.example.model.MlModelOrigin
 import com.example.model.MlModelSummary
+import com.example.model.SelectableMlModel
 import com.example.ui.theme.LocalTradingColors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -58,6 +61,9 @@ fun MlGovernancePanel(
     onPromoteModel: (String) -> Unit,
     onCheckDrift: (String) -> Unit = {},
     onRollbackModel: (String) -> Unit = {},
+    selectableMlModels: List<SelectableMlModel> = LocalMlModelEngine.BUILTIN_MODELS,
+    selectedMlModelId: String = LocalMlModelEngine.MODEL_XGB_ENSEMBLE,
+    onSelectMlModel: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
@@ -69,6 +75,87 @@ fun MlGovernancePanel(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 0. Selectable Active Practice ML Model Card (On-Device + FastAPI)
+        Surface(
+            color = tradingColors.surfaceElevated,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, tradingColors.bullish.copy(alpha = 0.5f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("strategy_ml_selector_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "เลือกโมเดล ML สำหรับเทรด Practice (Manual & Auto)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tradingColors.bullish,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "ใช้งานได้ทั้งโมเดล On-Device ในมือถือและโมเดลจาก FastAPI Backend",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                selectableMlModels.forEach { model ->
+                    val isSelected = model.modelId == selectedMlModelId || model.isSelected
+                    Surface(
+                        color = tradingColors.surfaceCanvas,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) tradingColors.bullish else tradingColors.cardBorder
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = model.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) tradingColors.bullish else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "${model.origin.label} • Acc ${(model.accuracy * 100).toInt()}% • Brier ${String.format("%.3f", model.brierScore)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tradingColors.cyan
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onSelectMlModel(model.modelId) },
+                                    enabled = !isSelected,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("strategy_select_ml_${model.modelId}")
+                                ) {
+                                    Text(if (isSelected) "กำลังใช้" else "เลือกใช้")
+                                }
+                            }
+                            if (model.description.isNotBlank()) {
+                                Text(
+                                    text = model.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. Train & Walk-Forward Validation Card
         Surface(
             color = tradingColors.surfaceElevated,

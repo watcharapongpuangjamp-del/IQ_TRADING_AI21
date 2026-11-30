@@ -1015,6 +1015,111 @@ class TradingEnginesUnitTest {
         assertEquals(5000.0, report?.balance ?: 0.0, 1e-6)
         assertEquals(listOf("MARKET_DATA", "CANDLES", "DEMO_ORDERS"), report?.capabilities)
     }
+
+    @Test
+    fun phase11_localMlModelEngine_evaluatesAllFourModels_andBuildsHybridCatalog() {
+        val sim = MarketSimulationEngine()
+        val candles = sim.generateInitialCandles("EUR/USD", 60, 90)
+        val strategy = StrategyConfig(instrument = "EUR/USD", minConfidence = 55)
+        val snapshot = TechnicalAnalysisEngine.analyze(candles, strategy)
+
+        val modelIds = listOf(
+            com.example.engine.LocalMlModelEngine.MODEL_XGB_ENSEMBLE,
+            com.example.engine.LocalMlModelEngine.MODEL_HIST_GBM,
+            com.example.engine.LocalMlModelEngine.MODEL_RANDOM_FOREST,
+            com.example.engine.LocalMlModelEngine.MODEL_LOGISTIC_PLATT
+        )
+
+        modelIds.forEach { modelId ->
+            val signal = com.example.engine.LocalMlModelEngine.evaluate(candles, snapshot, strategy, modelId)
+            assertTrue("Probability bounded for $modelId", signal.calibratedProbability in 0.47..0.74)
+            assertTrue("Confidence bounded for $modelId", signal.confidenceScore in 0..100)
+            assertTrue("Source label mentions On-Device ML", signal.sourceLabel.contains("On-Device ML"))
+        }
+
+        val strictSignal = com.example.engine.LocalMlModelEngine.evaluate(
+            candles,
+            snapshot,
+            strategy.copy(minConfidence = 99),
+            com.example.engine.LocalMlModelEngine.MODEL_XGB_ENSEMBLE
+        )
+        assertEquals(TradeDirection.NO_TRADE, strictSignal.direction)
+
+        val shortSignal = com.example.engine.LocalMlModelEngine.evaluate(
+            candles.take(10),
+            snapshot,
+            strategy,
+            com.example.engine.LocalMlModelEngine.MODEL_RANDOM_FOREST
+        )
+        assertEquals(TradeDirection.NO_TRADE, shortSignal.direction)
+
+        val backendSample = com.example.model.MlModelSummary(
+            modelId = "mdl_remote_1",
+            instrument = "EUR/USD",
+            timeframe = "1m",
+            algorithm = "xgb_boosting",
+            status = "ACTIVE",
+            trainSamples = 240,
+            validationSamples = 80,
+            testSamples = 80,
+            outOfSampleAccuracy = 0.65,
+            brierScore = 0.21,
+            logLoss = 0.61,
+            ece = 0.04,
+            simulatedTrades = 32,
+            simulatedWinRate = 0.64,
+            simulatedNetPnl = 220.0,
+            validationNotes = "Passed walk-forward validation",
+            isActive = true,
+            datasetVersion = "ds_v2"
+        )
+        val catalog = com.example.engine.LocalMlModelEngine.buildSelectableCatalog(
+            backendModels = listOf(backendSample),
+            selectedModelId = "mdl_remote_1"
+        )
+        assertEquals(5, catalog.size)
+        assertEquals(1, catalog.count { it.isSelected })
+        assertEquals("mdl_remote_1", catalog.first { it.isSelected }.modelId)
+    }
+
+    @Test
+    fun phase11_practiceSessionDtoParsing_emailMasking_andPasswordRedaction() {
+        val client = com.example.data.remote.BackendConnectorClient()
+        val sessionJson = """
+            {
+              "authenticated": true,
+              "account_type": "PRACTICE",
+              "email_masked": "tr***@iqoption.test",
+              "connector_name": "IQ Option Broker (PRACTICE)",
+              "connected": true,
+              "practice_balance": 10000.0,
+              "simulation_locked": true,
+              "execution_mode": "SIMULATION",
+              "session_id": "iqp_12345678",
+              "status_detail": "Authenticated IQ Option PRACTICE session (SIMULATION locked).",
+              "latency_ms": 18.4,
+              "market_price": 1.08495
+            }
+        """.trimIndent()
+        val session = client.parsePracticeSessionJson(sessionJson)?.toDomain(
+            rawEmail = "trader@iqoption.test",
+            displayName = "Practice Quant",
+            rememberSession = true
+        )
+        assertNotNull(session)
+        assertTrue(session?.isAuthenticated == true)
+        assertEquals("PRACTICE", session?.accountType)
+        assertEquals(com.example.model.PracticeConnectionMode.HYBRID_BACKEND, session?.connectionMode)
+        assertEquals("iqp_12345678", session?.sessionId)
+        assertEquals(10000.0, session?.practiceBalance ?: 0.0, 1e-6)
+
+        assertEquals("tr***@iqoption.test", com.example.security.SecureCredentialVault.maskEmail("trader@iqoption.test"))
+
+        val err = "Practice login failed for pass=MySecretPracticePass99!"
+        val redacted = com.example.security.SecretRedactor.redact(err, "MySecretPracticePass99!")
+        assertFalse(redacted.contains("MySecretPracticePass99!"))
+        assertTrue(redacted.contains("[REDACTED]"))
+    }
 }
 
 private class InMemoryTradingDao : com.example.data.local.TradingDao {

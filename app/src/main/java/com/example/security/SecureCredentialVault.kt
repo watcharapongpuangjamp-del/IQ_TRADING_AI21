@@ -7,10 +7,13 @@ import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.IntegrationSettings
+import com.example.model.PracticeConnectionMode
+import com.example.model.PracticeSessionState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.security.KeyStore
@@ -25,13 +28,14 @@ private val Context.integrationDataStore: DataStore<Preferences> by preferencesD
 
 /**
  * Hardware-backed AES-256-GCM credential vault using AndroidKeyStore.
- * Never persists broker passwords on Android; encrypts only Telegram Bot Token
- * and optional Python FastAPI Backend Bearer Token.
+ * Encrypts Telegram Bot Token, FastAPI Bearer Token, and Practice Account session credentials
+ * locally on-device (excluded from Auto-Backup).
  */
 class SecureCredentialVault(context: Context) {
 
     private val appContext = context.applicationContext
     private val encryptedPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val volatileFallbackSecrets = mutableMapOf<String, String>()
 
     private object Keys {
         val BACKEND_BASE_URL = stringPreferencesKey("backend_base_url")
@@ -44,6 +48,16 @@ class SecureCredentialVault(context: Context) {
         val NOTIFY_LOCAL = booleanPreferencesKey("notify_local")
         val HAS_BACKEND_TOKEN = booleanPreferencesKey("has_backend_token")
         val HAS_TELEGRAM_TOKEN = booleanPreferencesKey("has_telegram_token")
+
+        val PRACTICE_AUTHENTICATED = booleanPreferencesKey("practice_authenticated")
+        val PRACTICE_REMEMBER = booleanPreferencesKey("practice_remember")
+        val PRACTICE_MODE = stringPreferencesKey("practice_mode")
+        val PRACTICE_DISPLAY_NAME = stringPreferencesKey("practice_display_name")
+        val PRACTICE_SESSION_ID = stringPreferencesKey("practice_session_id")
+        val PRACTICE_CONNECTOR_NAME = stringPreferencesKey("practice_connector_name")
+        val PRACTICE_BALANCE = doublePreferencesKey("practice_balance")
+        val PRACTICE_STATUS_DETAIL = stringPreferencesKey("practice_status_detail")
+        val SELECTED_ML_MODEL_ID = stringPreferencesKey("selected_ml_model_id")
     }
 
     val settingsFlow: Flow<IntegrationSettings> = appContext.integrationDataStore.data.map { prefs ->
@@ -60,6 +74,97 @@ class SecureCredentialVault(context: Context) {
             hasTelegramToken = prefs[Keys.HAS_TELEGRAM_TOKEN] ?: !getTelegramBotToken().isNullOrBlank()
         )
     }
+
+    val practiceSessionFlow: Flow<PracticeSessionState> = appContext.integrationDataStore.data.map { prefs ->
+        val savedEmail = getPracticeEmail().orEmpty()
+        val hasPassword = !getPracticePassword().isNullOrBlank()
+        val remember = prefs[Keys.PRACTICE_REMEMBER] ?: true
+        val persistedAuth = prefs[Keys.PRACTICE_AUTHENTICATED] ?: false
+        val mode = PracticeConnectionMode.safeValueOf(prefs[Keys.PRACTICE_MODE])
+        PracticeSessionState(
+            isAuthenticated = persistedAuth && remember,
+            email = savedEmail,
+            emailMasked = maskEmail(savedEmail),
+            displayName = prefs[Keys.PRACTICE_DISPLAY_NAME].orEmpty().ifBlank { "Practice Trader" },
+            accountType = "PRACTICE",
+            connectionMode = mode,
+            connected = persistedAuth && remember,
+            connectorName = prefs[Keys.PRACTICE_CONNECTOR_NAME].orEmpty().ifBlank {
+                if (mode == PracticeConnectionMode.HYBRID_BACKEND) "IQ Option Broker (PRACTICE)"
+                else "Local On-Device Practice"
+            },
+            practiceBalance = prefs[Keys.PRACTICE_BALANCE] ?: 10000.0,
+            rememberSession = remember,
+            statusDetail = prefs[Keys.PRACTICE_STATUS_DETAIL].orEmpty().ifBlank {
+                if (persistedAuth && remember) "เชื่อมต่อบัญชี Practice พร้อมทดสอบ"
+                else "กรุณาลงชื่อเข้าใช้บัญชี Practice เพื่อเริ่มทดสอบการเทรด"
+            },
+            sessionId = prefs[Keys.PRACTICE_SESSION_ID].orEmpty(),
+            hasSavedCredentials = savedEmail.isNotBlank() && hasPassword
+        )
+    }
+
+    val selectedMlModelIdFlow: Flow<String> = appContext.integrationDataStore.data.map { prefs ->
+        prefs[Keys.SELECTED_ML_MODEL_ID].orEmpty().ifBlank { DEFAULT_LOCAL_MODEL_ID }
+    }
+
+    suspend fun saveSelectedMlModelId(modelId: String) {
+        val clean = modelId.trim().ifBlank { DEFAULT_LOCAL_MODEL_ID }
+        appContext.integrationDataStore.edit { prefs ->
+            prefs[Keys.SELECTED_ML_MODEL_ID] = clean
+        }
+    }
+
+    suspend fun savePracticeSession(
+        authenticated: Boolean,
+        email: String?,
+        password: String?,
+        displayName: String,
+        connectionMode: PracticeConnectionMode,
+        rememberSession: Boolean,
+        connectorName: String,
+        sessionId: String,
+        balance: Double,
+        statusDetail: String
+    ) {
+        if (email != null) {
+            if (email.isBlank()) removeEncryptedSecret(KEY_PRACTICE_EMAIL)
+            else storeEncryptedSecret(KEY_PRACTICE_EMAIL, email.trim())
+        }
+        if (password != null) {
+            if (password.isBlank() || !rememberSession) removeEncryptedSecret(KEY_PRACTICE_PASSWORD)
+            else storeEncryptedSecret(KEY_PRACTICE_PASSWORD, password)
+        } else if (!rememberSession) {
+            removeEncryptedSecret(KEY_PRACTICE_PASSWORD)
+        }
+
+        appContext.integrationDataStore.edit { prefs ->
+            prefs[Keys.PRACTICE_AUTHENTICATED] = authenticated
+            prefs[Keys.PRACTICE_REMEMBER] = rememberSession
+            prefs[Keys.PRACTICE_MODE] = connectionMode.name
+            prefs[Keys.PRACTICE_DISPLAY_NAME] = displayName.trim().ifBlank { "Practice Trader" }
+            prefs[Keys.PRACTICE_CONNECTOR_NAME] = connectorName
+            prefs[Keys.PRACTICE_SESSION_ID] = sessionId
+            prefs[Keys.PRACTICE_BALANCE] = balance
+            prefs[Keys.PRACTICE_STATUS_DETAIL] = statusDetail
+        }
+    }
+
+    suspend fun clearPracticeSession(clearSavedCredentials: Boolean) {
+        if (clearSavedCredentials) {
+            removeEncryptedSecret(KEY_PRACTICE_EMAIL)
+            removeEncryptedSecret(KEY_PRACTICE_PASSWORD)
+        }
+        appContext.integrationDataStore.edit { prefs ->
+            prefs[Keys.PRACTICE_AUTHENTICATED] = false
+            prefs[Keys.PRACTICE_SESSION_ID] = ""
+            prefs[Keys.PRACTICE_STATUS_DETAIL] = "ออกจากระบบบัญชี Practice แล้ว"
+        }
+    }
+
+    fun getPracticeEmail(): String? = readEncryptedSecret(KEY_PRACTICE_EMAIL)
+
+    fun getPracticePassword(): String? = readEncryptedSecret(KEY_PRACTICE_PASSWORD)
 
     suspend fun saveIntegrationSettings(
         backendBaseUrl: String,
@@ -127,16 +232,24 @@ class SecureCredentialVault(context: Context) {
     }
 
     private fun storeEncryptedSecret(prefKey: String, plaintext: String) {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateAesKey())
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        val encoded = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
-            Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-        encryptedPrefs.edit().putString(prefKey, encoded).apply()
+        try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateAesKey())
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+            val encoded = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
+                Base64.encodeToString(ciphertext, Base64.NO_WRAP)
+            encryptedPrefs.edit().putString(prefKey, encoded).apply()
+            volatileFallbackSecrets.remove(prefKey)
+        } catch (_: Exception) {
+            // In non-device JVM test environments (e.g., Robolectric without AndroidKeyStore),
+            // keep secrets strictly in volatile memory rather than writing plaintext to disk.
+            volatileFallbackSecrets[prefKey] = plaintext
+        }
     }
 
     private fun readEncryptedSecret(prefKey: String): String? {
+        volatileFallbackSecrets[prefKey]?.let { return it }
         val raw = encryptedPrefs.getString(prefKey, null) ?: return null
         val parts = raw.split(":")
         if (parts.size != 2) return null
@@ -152,15 +265,29 @@ class SecureCredentialVault(context: Context) {
     }
 
     private fun removeEncryptedSecret(prefKey: String) {
+        volatileFallbackSecrets.remove(prefKey)
         encryptedPrefs.edit().remove(prefKey).apply()
     }
 
-    private companion object {
-        const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        const val KEY_ALIAS = "iq_trading_vault_aes_key"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val PREFS_NAME = "iq_trading_secure_vault"
-        const val KEY_BACKEND_TOKEN = "enc_backend_token"
-        const val KEY_TELEGRAM_TOKEN = "enc_telegram_bot_token"
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "iq_trading_vault_aes_key"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val PREFS_NAME = "iq_trading_secure_vault"
+        private const val KEY_BACKEND_TOKEN = "enc_backend_token"
+        private const val KEY_TELEGRAM_TOKEN = "enc_telegram_bot_token"
+        private const val KEY_PRACTICE_EMAIL = "enc_practice_email"
+        private const val KEY_PRACTICE_PASSWORD = "enc_practice_password"
+        const val DEFAULT_LOCAL_MODEL_ID = "local_xgb_ensemble"
+
+        fun maskEmail(email: String?): String {
+            val clean = email?.trim().orEmpty()
+            if (clean.isEmpty() || !clean.contains("@")) return "practice@local"
+            val parts = clean.split("@", limit = 2)
+            val local = parts[0]
+            val domain = parts.getOrElse(1) { "local" }
+            return if (local.length <= 2) "${local.firstOrNull() ?: '*'}***@$domain"
+            else "${local.take(2)}***@$domain"
+        }
     }
 }

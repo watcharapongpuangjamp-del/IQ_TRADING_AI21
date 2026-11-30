@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.PauseCircle
@@ -47,11 +48,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.engine.LocalMlModelEngine
 import com.example.model.DriftStatus
 import com.example.model.ExecutionMode
 import com.example.model.ExecutionStage
+import com.example.model.MlModelOrigin
 import com.example.model.RiskPolicy
 import com.example.model.SUPPORTED_INSTRUMENTS
+import com.example.model.SelectableMlModel
 import com.example.model.StrategyConfig
 import com.example.model.Timeframe
 import com.example.model.TradeDirection
@@ -80,6 +84,9 @@ fun TerminalScreen(
     onResetReplay: () -> Unit,
     onExitReplay: () -> Unit,
     onReconcileOrders: () -> Unit = {},
+    selectableMlModels: List<SelectableMlModel> = LocalMlModelEngine.BUILTIN_MODELS,
+    selectedMlModelId: String = LocalMlModelEngine.MODEL_XGB_ENSEMBLE,
+    onSelectMlModel: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
@@ -87,6 +94,8 @@ fun TerminalScreen(
     val balance = userProfile?.simulationBalance ?: 10000.0
     val instrumentSpec = SUPPORTED_INSTRUMENTS.firstOrNull { it.symbol == terminalState.selectedInstrument }
         ?: SUPPORTED_INSTRUMENTS.first()
+    val activeSelectedMlModel = selectableMlModels.firstOrNull { it.modelId == selectedMlModelId || it.isSelected }
+        ?: LocalMlModelEngine.BUILTIN_MODELS.first()
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -375,6 +384,112 @@ fun TerminalScreen(
             }
         }
 
+        // 3d. Selectable ML Model Engine for Manual & Auto Practice Trades
+        item {
+            Surface(
+                color = tradingColors.surfaceElevated,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, tradingColors.cyan.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("terminal_ml_model_selector")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.AutoGraph, contentDescription = null, tint = tradingColors.cyan)
+                            Column {
+                                Text(
+                                    text = "ML Model Engine (Practice Manual & Auto)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${activeSelectedMlModel.displayName} • ${activeSelectedMlModel.origin.label} • Acc ${(activeSelectedMlModel.accuracy * 100).toInt()}% • Brier ${String.format("%.3f", activeSelectedMlModel.brierScore)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tradingColors.cyan
+                                )
+                            }
+                        }
+                        Surface(
+                            color = if (activeSelectedMlModel.origin == MlModelOrigin.FASTAPI_BACKEND) {
+                                tradingColors.bullishContainer
+                            } else {
+                                tradingColors.cyanContainer
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = activeSelectedMlModel.statusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (activeSelectedMlModel.origin == MlModelOrigin.FASTAPI_BACKEND) {
+                                    tradingColors.bullish
+                                } else {
+                                    tradingColors.cyan
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        selectableMlModels.forEach { model ->
+                            val isSelected = model.modelId == selectedMlModelId || model.isSelected
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { onSelectMlModel(model.modelId) },
+                                label = {
+                                    Text(
+                                        text = "${model.displayName} (${(model.accuracy * 100).toInt()}%)",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = if (model.origin == MlModelOrigin.FASTAPI_BACKEND) {
+                                        tradingColors.bullishContainer
+                                    } else {
+                                        tradingColors.cyanContainer
+                                    },
+                                    selectedLabelColor = if (model.origin == MlModelOrigin.FASTAPI_BACKEND) {
+                                        tradingColors.bullish
+                                    } else {
+                                        tradingColors.cyan
+                                    }
+                                ),
+                                modifier = Modifier.testTag("ml_model_chip_${model.modelId}")
+                            )
+                        }
+                    }
+
+                    if (activeSelectedMlModel.description.isNotBlank()) {
+                        Text(
+                            text = activeSelectedMlModel.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
         // 4. AI Signal & Evidence Breakdown Card
         item {
             val signal = terminalState.signalAnalysis
@@ -574,7 +689,7 @@ fun TerminalScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "วงเงิน/ไม้ $${String.format("%.0f", activeStrategy.tradeAmount)} • เหลือวันนี้ ${risk.remainingDailyTrades} ไม้",
+                                    text = "โมเดล: ${activeSelectedMlModel.displayName} • วงเงิน $${String.format("%.0f", activeStrategy.tradeAmount)} • เหลือ ${risk.remainingDailyTrades} ไม้",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -677,7 +792,7 @@ fun TerminalScreen(
                         ) {
                             Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("SIM CALL", fontWeight = FontWeight.Bold)
+                            Text(if (mode == ExecutionMode.LIVE) "LIVE CALL" else "PRACTICE CALL", fontWeight = FontWeight.Bold)
                         }
 
                         Button(
@@ -695,7 +810,7 @@ fun TerminalScreen(
                         ) {
                             Icon(Icons.Rounded.ArrowDownward, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("SIM PUT", fontWeight = FontWeight.Bold)
+                            Text(if (mode == ExecutionMode.LIVE) "LIVE PUT" else "PRACTICE PUT", fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -712,7 +827,7 @@ fun TerminalScreen(
                         Icon(Icons.Rounded.PauseCircle, contentDescription = null, tint = tradingColors.cyan, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "รันรอบวิเคราะห์ AI + ส่งคำสั่งตามสัญญาณ",
+                            text = "รันโมเดล ${activeSelectedMlModel.displayName} + ส่งคำสั่ง Practice",
                             color = tradingColors.cyan,
                             style = MaterialTheme.typography.labelLarge
                         )

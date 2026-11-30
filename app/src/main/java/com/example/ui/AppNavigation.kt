@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -59,6 +60,7 @@ import com.example.model.RiskPolicy
 import com.example.model.StrategyConfig
 import com.example.security.SecureCredentialVault
 import com.example.ui.notifications.TradingNotificationHelper
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.PnLDashboardScreen
 import com.example.ui.screens.SettingsDocsScreen
 import com.example.ui.screens.StrategyRiskScreen
@@ -118,19 +120,8 @@ private val NAV_ITEMS = listOf(
 
 @Composable
 fun AppNavigation(localUserId: String = "local_trader") {
-    LocalTradingShell(
-        currentUserId = localUserId,
-        displayName = "Local Trader"
-    )
-}
-
-@Composable
-private fun LocalTradingShell(
-    currentUserId: String,
-    displayName: String
-) {
     val viewModel: TradingViewModel = viewModel(
-        key = currentUserId,
+        key = localUserId,
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
@@ -143,17 +134,65 @@ private fun LocalTradingShell(
                     telegramNotifier = TelegramNotifier(),
                     backendClient = BackendConnectorClient(),
                     notificationHelper = TradingNotificationHelper(app),
-                    currentUserId = currentUserId,
-                    userDisplayName = displayName,
+                    currentUserId = localUserId,
+                    userDisplayName = "Local Trader",
                     userEmail = null
                 )
             }
         }
     )
 
+    val practiceSession by viewModel.practiceSession.collectAsStateWithLifecycle()
+    val integrationSettings by viewModel.integrationSettings.collectAsStateWithLifecycle()
+    val isAuthBusy by viewModel.isAuthBusy.collectAsStateWithLifecycle()
+    val authError by viewModel.authError.collectAsStateWithLifecycle()
+    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(snackbarMessage) {
+        val msg = snackbarMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearSnackbar()
+        }
+    }
+
+    AnimatedContent(targetState = practiceSession.isAuthenticated, label = "practice_auth_gate") { authenticated ->
+        if (!authenticated) {
+            Scaffold(
+                containerColor = LocalTradingColors.current.surfaceCanvas,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+            ) { padding ->
+                AuthScreen(
+                    practiceSession = practiceSession,
+                    integrationSettings = integrationSettings,
+                    isAuthBusy = isAuthBusy,
+                    authError = authError,
+                    onClearAuthError = viewModel::clearAuthError,
+                    onSignInPractice = viewModel::signInPracticeAccount,
+                    onQuickEnterPracticeDemo = viewModel::quickEnterStandalonePractice,
+                    modifier = Modifier.padding(padding)
+                )
+            }
+        } else {
+            LocalTradingShell(
+                currentUserId = localUserId,
+                viewModel = viewModel,
+                snackbarHostState = snackbarHostState
+            )
+        }
+    }
+}
+
+@Composable
+private fun LocalTradingShell(
+    currentUserId: String,
+    viewModel: TradingViewModel,
+    snackbarHostState: SnackbarHostState
+) {
     val tradingColors = LocalTradingColors.current
     val navController = rememberNavController()
-    val snackbarHostState = remember { SnackbarHostState() }
 
     val terminalState by viewModel.terminalState.collectAsStateWithLifecycle()
     val databaseStats by viewModel.databaseStats.collectAsStateWithLifecycle()
@@ -164,10 +203,13 @@ private fun LocalTradingShell(
     val dailySummariesState by viewModel.dailySummariesState.collectAsStateWithLifecycle()
     val integrationSettings by viewModel.integrationSettings.collectAsStateWithLifecycle()
     val backendHealth by viewModel.backendHealth.collectAsStateWithLifecycle()
-    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val mlModels by viewModel.mlModels.collectAsStateWithLifecycle()
     val activeMlModel by viewModel.activeMlModel.collectAsStateWithLifecycle()
     val isMlBusy by viewModel.isMlBusy.collectAsStateWithLifecycle()
+    val selectableMlModels by viewModel.selectableMlModels.collectAsStateWithLifecycle()
+    val selectedMlModelId by viewModel.selectedMlModelId.collectAsStateWithLifecycle()
+    val practiceSession by viewModel.practiceSession.collectAsStateWithLifecycle()
+    val isAuthBusy by viewModel.isAuthBusy.collectAsStateWithLifecycle()
     val backendOrders by viewModel.backendOrders.collectAsStateWithLifecycle()
     val selectedOrderEvents by viewModel.selectedOrderEvents.collectAsStateWithLifecycle()
     val analyticsModeFilter by viewModel.analyticsModeFilter.collectAsStateWithLifecycle()
@@ -179,14 +221,6 @@ private fun LocalTradingShell(
     val brokerDryRunReport by viewModel.brokerDryRunReport.collectAsStateWithLifecycle()
     val isDryRunBusy by viewModel.isDryRunBusy.collectAsStateWithLifecycle()
     val liveReadinessReport by viewModel.liveReadinessReport.collectAsStateWithLifecycle()
-
-    LaunchedEffect(snackbarMessage) {
-        val msg = snackbarMessage
-        if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearSnackbar()
-        }
-    }
 
     val userProfile = (profileState as? LocalUiState.Success)?.data
     val strategies = (strategiesState as? LocalUiState.Success)?.data.orEmpty()
@@ -322,7 +356,10 @@ private fun LocalTradingShell(
                                 onStepReplay = viewModel::stepReplay,
                                 onResetReplay = viewModel::resetReplay,
                                 onExitReplay = viewModel::exitReplayMode,
-                                onReconcileOrders = { viewModel.reconcileBackendOrders() }
+                                onReconcileOrders = { viewModel.reconcileBackendOrders() },
+                                selectableMlModels = selectableMlModels,
+                                selectedMlModelId = selectedMlModelId,
+                                onSelectMlModel = viewModel::selectActiveMlModel
                             )
                         }
                         composable(NavRoutes.STRATEGY) {
@@ -347,7 +384,10 @@ private fun LocalTradingShell(
                                 onRollbackMlModel = { targetId -> viewModel.rollbackMlModel(targetId) },
                                 backtestReport = backtestReport,
                                 isBacktestBusy = isBacktestBusy,
-                                onRunBacktest = viewModel::runWalkForwardBacktest
+                                onRunBacktest = viewModel::runWalkForwardBacktest,
+                                selectableMlModels = selectableMlModels,
+                                selectedMlModelId = selectedMlModelId,
+                                onSelectMlModel = viewModel::selectActiveMlModel
                             )
                         }
                         composable(NavRoutes.PNL) {
@@ -387,7 +427,12 @@ private fun LocalTradingShell(
                                 onTestBackend = viewModel::testBackendConnection,
                                 onSendTelegramTest = viewModel::sendTelegramTest,
                                 onSendLocalNotificationTest = viewModel::sendLocalNotificationTest,
-                                onUpdateTraderName = viewModel::updateLocalTraderName
+                                onUpdateTraderName = viewModel::updateLocalTraderName,
+                                practiceSession = practiceSession,
+                                isAuthBusy = isAuthBusy,
+                                onSignInPractice = viewModel::signInPracticeAccount,
+                                onTestPracticeConnection = viewModel::testPracticeConnection,
+                                onSignOutPractice = viewModel::signOutPracticeAccount
                             )
                         }
                     }

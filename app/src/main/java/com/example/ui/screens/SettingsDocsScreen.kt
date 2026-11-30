@@ -21,19 +21,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -54,6 +60,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.model.BackendHealthState
@@ -62,6 +69,8 @@ import com.example.model.ExecutionMode
 import com.example.model.IntegrationSettings
 import com.example.model.LiveReadinessReport
 import com.example.model.LocalDatabaseStats
+import com.example.model.PracticeConnectionMode
+import com.example.model.PracticeSessionState
 import com.example.model.RiskPolicy
 import com.example.model.SystemDiagnosticsReport
 import com.example.model.UserProfile
@@ -103,6 +112,20 @@ fun SettingsDocsScreen(
     onSendTelegramTest: () -> Unit,
     onSendLocalNotificationTest: () -> Unit,
     onUpdateTraderName: (String) -> Unit,
+    practiceSession: PracticeSessionState = PracticeSessionState(),
+    isAuthBusy: Boolean = false,
+    onSignInPractice: (
+        email: String,
+        password: String,
+        displayName: String,
+        connectionMode: PracticeConnectionMode,
+        backendBaseUrl: String,
+        backendWsUrl: String,
+        backendToken: String?,
+        rememberSession: Boolean
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onTestPracticeConnection: () -> Unit = {},
+    onSignOutPractice: (clearSavedCredentials: Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
@@ -137,6 +160,13 @@ fun SettingsDocsScreen(
     var notifyRisk by remember(settings.notifyOnRiskStop) { mutableStateOf(settings.notifyOnRiskStop) }
     var notifyDaily by remember(settings.notifyDailySummary) { mutableStateOf(settings.notifyDailySummary) }
     var enableLocalNotif by remember(settings.enableLocalNotifications) { mutableStateOf(settings.enableLocalNotifications) }
+
+    var showEditCredentials by remember { mutableStateOf(false) }
+    var practiceEmailInput by remember(practiceSession.email) { mutableStateOf(practiceSession.email) }
+    var practicePasswordInput by remember { mutableStateOf("") }
+    var practicePasswordVisible by remember { mutableStateOf(false) }
+    var practiceModeInput by remember(practiceSession.connectionMode) { mutableStateOf(practiceSession.connectionMode) }
+    var practiceRememberInput by remember(practiceSession.rememberSession) { mutableStateOf(practiceSession.rememberSession) }
 
     LaunchedEffect(settings) {
         if (backendUrl.isEmpty() && settings.backendBaseUrl.isNotEmpty()) backendUrl = settings.backendBaseUrl
@@ -185,6 +215,203 @@ fun SettingsDocsScreen(
                     )
                 }
             } else {
+        // 0. Practice Account & Session Management Card
+        item {
+            Surface(
+                color = tradingColors.surfaceElevated,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (practiceSession.connected) tradingColors.bullish.copy(alpha = 0.55f) else tradingColors.cyan.copy(alpha = 0.45f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("practice_account_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = tradingColors.bullish)
+                            Column {
+                                Text(
+                                    text = "Practice Account Session",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${practiceSession.displayName} • ${practiceSession.emailMasked.ifBlank { practiceSession.email }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tradingColors.cyan
+                                )
+                            }
+                        }
+                        Surface(
+                            color = tradingColors.bullishContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, tradingColors.bullish.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = "${practiceSession.accountType} • SIM",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tradingColors.bullish,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "โหมด: ${practiceSession.connectionMode.label} (${practiceSession.connectorName})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Balance: $${String.format("%,.2f", userProfile?.simulationBalance ?: practiceSession.practiceBalance)} • Latency: ${String.format("%.1f", practiceSession.latencyMs)}ms • ${practiceSession.statusDetail}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onTestPracticeConnection,
+                            enabled = !isAuthBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("test_practice_connection_button")
+                        ) {
+                            if (isAuthBusy) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("ทดสอบ Practice")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { showEditCredentials = !showEditCredentials },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("practice_edit_credentials_toggle")
+                        ) {
+                            Text(if (showEditCredentials) "ซ่อนฟอร์มแก้ไข" else "เปลี่ยนบัญชี/โหมด")
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showEditCredentials) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = practiceModeInput == PracticeConnectionMode.STANDALONE_ON_DEVICE,
+                                    onClick = { practiceModeInput = PracticeConnectionMode.STANDALONE_ON_DEVICE },
+                                    label = { Text("Standalone", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.weight(1f).testTag("connect_practice_mode_standalone")
+                                )
+                                FilterChip(
+                                    selected = practiceModeInput == PracticeConnectionMode.HYBRID_BACKEND,
+                                    onClick = { practiceModeInput = PracticeConnectionMode.HYBRID_BACKEND },
+                                    label = { Text("Hybrid FastAPI", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.weight(1f).testTag("connect_practice_mode_hybrid")
+                                )
+                            }
+                            OutlinedTextField(
+                                value = practiceEmailInput,
+                                onValueChange = { practiceEmailInput = it },
+                                label = { Text("อีเมลบัญชี Practice") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("connect_practice_email_input")
+                            )
+                            OutlinedTextField(
+                                value = practicePasswordInput,
+                                onValueChange = { practicePasswordInput = it },
+                                label = { Text("รหัสผ่านบัญชี Practice") },
+                                visualTransformation = if (practicePasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { practicePasswordVisible = !practicePasswordVisible }) {
+                                        Icon(
+                                            imageVector = if (practicePasswordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = "Toggle password"
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("connect_practice_password_input")
+                            )
+                            CheckOptionRow("จดจำและเข้ารหัสใน Android Keystore AES-256", practiceRememberInput) {
+                                practiceRememberInput = it
+                            }
+                            Button(
+                                onClick = {
+                                    onSignInPractice(
+                                        practiceEmailInput,
+                                        practicePasswordInput,
+                                        traderNameInput,
+                                        practiceModeInput,
+                                        backendUrl,
+                                        wsUrl,
+                                        backendTokenInput.takeIf { it.isNotBlank() },
+                                        practiceRememberInput
+                                    )
+                                    practicePasswordInput = ""
+                                    showEditCredentials = false
+                                },
+                                enabled = !isAuthBusy,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tradingColors.bullish,
+                                    contentColor = tradingColors.surfaceCanvas
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("practice_reconnect_button")
+                            ) {
+                                Text("บันทึกและเชื่อมต่อ Practice ใหม่", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { onSignOutPractice(false) },
+                        enabled = !isAuthBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, tradingColors.bearish.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("sign_out_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = "Sign Out",
+                            tint = tradingColors.bearish,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("ออกจากระบบบัญชี Practice (Sign Out)", color = tradingColors.bearish, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
         // 1. Execution Mode Controller & FastAPI Hybrid Connector
         item {
             Surface(

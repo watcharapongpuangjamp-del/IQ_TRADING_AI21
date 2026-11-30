@@ -12,6 +12,7 @@ import com.example.model.MlDriftReport
 import com.example.model.MlModelSummary
 import com.example.model.OrderLifecycleEvent
 import com.example.model.PerformanceAnalyticsReport
+import com.example.model.PracticeSessionState
 import com.example.model.ReconcileSummary
 import com.example.model.RiskPolicy
 import com.example.model.StrategyConfig
@@ -238,6 +239,22 @@ interface FastApiTradingApi {
         @Query("state") state: String = "London",
         @Query("country") country: String = "United Kingdom"
     ): Response<IQAirResponseDto>
+
+    @POST("api/v1/auth/practice-login")
+    suspend fun practiceLogin(
+        @Header("Authorization") authHeader: String?,
+        @Body payload: PracticeLoginRequestDto
+    ): Response<PracticeSessionResponseDto>
+
+    @GET("api/v1/auth/practice-status")
+    suspend fun getPracticeStatus(
+        @Header("Authorization") authHeader: String?
+    ): Response<PracticeSessionResponseDto>
+
+    @POST("api/v1/auth/practice-logout")
+    suspend fun practiceLogout(
+        @Header("Authorization") authHeader: String?
+    ): Response<PracticeSessionResponseDto>
 }
 
 class BackendConnectorClient {
@@ -256,6 +273,7 @@ class BackendConnectorClient {
     private val backtestAdapter = moshi.adapter(BacktestRunResponseDto::class.java)
     private val diagnosticsAdapter = moshi.adapter(SystemDiagnosticsResponseDto::class.java)
     private val dryRunAdapter = moshi.adapter(BrokerDryRunResponseDto::class.java)
+    private val practiceSessionAdapter = moshi.adapter(PracticeSessionResponseDto::class.java)
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -990,6 +1008,99 @@ class BackendConnectorClient {
             response.body()!!.toDomain()
         } else {
             throw IllegalStateException("Broker dry-run HTTP ${response.code()}")
+        }
+    }
+
+    fun parsePracticeSessionJson(rawJson: String): PracticeSessionResponseDto? = try {
+        practiceSessionAdapter.fromJson(rawJson)
+    } catch (_: Exception) {
+        null
+    }
+
+    suspend fun loginPracticeAccount(
+        baseUrl: String,
+        bearerToken: String?,
+        email: String,
+        password: String,
+        displayName: String = "Practice Trader",
+        rememberSession: Boolean = true,
+        resetBalance: Double? = null
+    ): Result<PracticeSessionState> {
+        if (!isValidHttpUrl(baseUrl)) {
+            return Result.failure(IllegalArgumentException("กรุณาระบุ FastAPI Backend URL ที่ถูกต้อง (http:// หรือ https://)"))
+        }
+        val hasSecret = !bearerToken.isNullOrBlank() || password.isNotBlank()
+        if (!isSafeTokenTransport(baseUrl, hasSecret)) {
+            return Result.failure(IllegalStateException("ไม่อนุญาตส่งข้อมูลลงชื่อเข้าใช้ผ่าน http:// ไปยังโฮสต์ภายนอก — กรุณาใช้ https://"))
+        }
+        return try {
+            val response = buildApi(baseUrl).practiceLogin(
+                buildAuthHeader(baseUrl, bearerToken),
+                PracticeLoginRequestDto(
+                    email = email.trim(),
+                    password = password,
+                    account_type = "PRACTICE",
+                    reset_balance = resetBalance
+                )
+            )
+            if (response.isSuccessful && response.body() != null) {
+                Result.success(
+                    response.body()!!.toDomain(
+                        rawEmail = email.trim(),
+                        displayName = displayName,
+                        rememberSession = rememberSession
+                    )
+                )
+            } else {
+                val detail = SecretRedactor.redact(
+                    response.errorBody()?.string()?.take(200),
+                    bearerToken,
+                    password
+                )
+                Result.failure(
+                    IllegalStateException(
+                        if (detail.isNotBlank()) "Practice Sign-In HTTP ${response.code()}: $detail"
+                        else "Practice Sign-In HTTP ${response.code()}"
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val safeError = SecretRedactor.redact(e.localizedMessage, bearerToken, password)
+                .ifBlank { "Practice login failed" }
+            Result.failure(IllegalStateException(safeError))
+        }
+    }
+
+    suspend fun fetchPracticeStatus(
+        baseUrl: String,
+        bearerToken: String?,
+        rawEmail: String = "",
+        displayName: String = "Practice Trader",
+        rememberSession: Boolean = true
+    ): Result<PracticeSessionState> = safeCall {
+        val response = buildApi(baseUrl).getPracticeStatus(buildAuthHeader(baseUrl, bearerToken))
+        if (response.isSuccessful && response.body() != null) {
+            response.body()!!.toDomain(
+                rawEmail = rawEmail,
+                displayName = displayName,
+                rememberSession = rememberSession
+            )
+        } else {
+            throw IllegalStateException("Practice status HTTP ${response.code()}")
+        }
+    }
+
+    suspend fun logoutPracticeAccount(
+        baseUrl: String,
+        bearerToken: String?
+    ): Result<PracticeSessionState> = safeCall {
+        val response = buildApi(baseUrl).practiceLogout(buildAuthHeader(baseUrl, bearerToken))
+        if (response.isSuccessful && response.body() != null) {
+            response.body()!!.toDomain()
+        } else {
+            throw IllegalStateException("Practice logout HTTP ${response.code()}")
         }
     }
 

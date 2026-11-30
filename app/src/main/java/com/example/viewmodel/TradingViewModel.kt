@@ -11,6 +11,7 @@ import com.example.data.remote.TelegramNotifier
 import com.example.data.repository.LocalTradingRepository
 import com.example.engine.LiveReadinessEvaluator
 import com.example.engine.LocalBacktestEngine
+import com.example.engine.LocalMlModelEngine
 import com.example.engine.LocalStrategySelectorEngine
 import com.example.engine.MarketSimulationEngine
 import com.example.engine.MultiTimeframeLocalEngine
@@ -35,15 +36,19 @@ import com.example.model.LiveReadinessReport
 import com.example.model.LocalDatabaseStats
 import com.example.model.MarketRegime
 import com.example.model.MlDriftReport
+import com.example.model.MlModelOrigin
 import com.example.model.MlModelSummary
 import com.example.model.MultiTimeframeReport
 import com.example.model.OrderLifecycleEvent
 import com.example.model.OrderLifecycleState
 import com.example.model.PerformanceAnalyticsReport
+import com.example.model.PracticeConnectionMode
+import com.example.model.PracticeSessionState
 import com.example.model.ReplaySessionState
 import com.example.model.RiskPolicy
 import com.example.model.RiskValidationResult
 import com.example.model.SUPPORTED_INSTRUMENTS
+import com.example.model.SelectableMlModel
 import com.example.model.SignalAnalysis
 import com.example.model.StrategyConfig
 import com.example.model.StrategySelectionReport
@@ -68,6 +73,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -147,6 +153,38 @@ class TradingViewModel(
 
     private val _selectedOrderEvents = MutableStateFlow<List<OrderLifecycleEvent>>(emptyList())
     val selectedOrderEvents: StateFlow<List<OrderLifecycleEvent>> = _selectedOrderEvents.asStateFlow()
+
+    private val _livePracticeSession = MutableStateFlow<PracticeSessionState?>(null)
+    val practiceSession: StateFlow<PracticeSessionState> =
+        combine(credentialVault.practiceSessionFlow, _livePracticeSession) { persisted, live ->
+            if (live == null) {
+                persisted
+            } else {
+                live.copy(
+                    hasSavedCredentials = live.hasSavedCredentials || persisted.hasSavedCredentials,
+                    email = live.email.ifBlank { persisted.email },
+                    emailMasked = live.emailMasked.ifBlank { persisted.emailMasked }
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), PracticeSessionState())
+
+    private val _isAuthBusy = MutableStateFlow(false)
+    val isAuthBusy: StateFlow<Boolean> = _isAuthBusy.asStateFlow()
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError.asStateFlow()
+
+    val selectedMlModelId: StateFlow<String> = credentialVault.selectedMlModelIdFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), LocalMlModelEngine.MODEL_XGB_ENSEMBLE)
+
+    val selectableMlModels: StateFlow<List<SelectableMlModel>> =
+        combine(_mlModels, selectedMlModelId) { remoteModels, selectedId ->
+            LocalMlModelEngine.buildSelectableCatalog(remoteModels, selectedId)
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000L),
+            LocalMlModelEngine.buildSelectableCatalog(emptyList(), LocalMlModelEngine.MODEL_XGB_ENSEMBLE)
+        )
 
     val integrationSettings: StateFlow<IntegrationSettings> = credentialVault.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), IntegrationSettings())
@@ -238,11 +276,31 @@ class TradingViewModel(
     private var localReplayBuffer: List<Candle> = emptyList()
     private var wsTickCounter = 0
     private var autoCycleCounter = 0
+    private var lastAutoTradeCandleTs = 0L
 
     init {
         viewModelScope.launch {
             localRepository.ensureUserBootstrap(currentUserId, userDisplayName, userEmail)
                 .onFailure { _snackbarMessage.value = "เตรียมฐานข้อมูล SQLite เริ่มต้นไม่สำเร็จ: ${it.localizedMessage}" }
+
+            val savedSession = runCatching { credentialVault.practiceSessionFlow.first() }.getOrNull()
+            if (savedSession != null && savedSession.isAuthenticated && savedSession.rememberSession &&
+                savedSession.connectionMode == PracticeConnectionMode.HYBRID_BACKEND
+            ) {
+                val baseUrl = credentialVault.settingsFlow.first().backendBaseUrl
+                val token = credentialVault.getBackendToken()
+                if (backendClient.isValidHttpUrl(baseUrl)) {
+                    backendClient.fetchPracticeStatus(
+                        baseUrl = baseUrl,
+                        bearerToken = token,
+                        rawEmail = savedSession.email,
+                        displayName = savedSession.displayName,
+                        rememberSession = true
+                    ).onSuccess { refreshed ->
+                        _livePracticeSession.value = refreshed.copy(isAuthenticated = true, hasSavedCredentials = true)
+                    }
+                }
+            }
         }
         startMarketStream()
     }
@@ -530,12 +588,20 @@ class TradingViewModel(
     private suspend fun maybeRunAutoTradeCycle() {
         autoCycleCounter++
         val activePolicy = currentRiskPolicy()
-        if (activePolicy.autoTradeEnabled &&
+        val term = _terminalState.value
+        val latestSignal = term.signalAnalysis
+        val latestCandleTs = term.candles.lastOrNull()?.timestampMillis ?: 0L
+        if (practiceSession.value.isAuthenticated &&
+            activePolicy.autoTradeEnabled &&
             !activePolicy.emergencyStopped &&
-            _terminalState.value.replayState?.active != true &&
-            !_terminalState.value.isOrderInFlight &&
-            autoCycleCounter % 5 == 0
+            term.replayState?.active != true &&
+            !term.isOrderInFlight &&
+            latestSignal != null &&
+            latestSignal.direction != TradeDirection.NO_TRADE &&
+            latestSignal.confidenceScore >= activeStrategy().minConfidence &&
+            (latestCandleTs > lastAutoTradeCandleTs || autoCycleCounter % 5 == 0)
         ) {
+            lastAutoTradeCandleTs = latestCandleTs
             runTradePipeline(forcedDirection = null, isAuto = true)
         }
     }
@@ -572,8 +638,14 @@ class TradingViewModel(
         } else {
             localSnapshot
         }
-        val localSignal = SignalEngine.evaluate(candles, snapshot, strategy)
-        val signal = remoteIntel?.signal?.toDomain() ?: localSignal
+        val activeSelectedId = selectedMlModelId.value
+        val activeCatalogModel = selectableMlModels.value.firstOrNull { it.modelId == activeSelectedId }
+        val localMlSignal = LocalMlModelEngine.evaluate(candles, snapshot, strategy, activeSelectedId)
+        val signal = if (activeCatalogModel?.origin == MlModelOrigin.FASTAPI_BACKEND && remoteIntel?.signal != null) {
+            remoteIntel.signal.toDomain("${activeCatalogModel.displayName} (FastAPI ML)")
+        } else {
+            localMlSignal
+        }
         val mtfReport = remoteIntel?.mtf_report?.toDomain()
             ?: MultiTimeframeLocalEngine.evaluateLocalMtf(_terminalState.value.selectedInstrument, candles, strategy)
         val dataQuality = remoteIntel?.data_quality?.toDomain()
@@ -777,7 +849,11 @@ class TradingViewModel(
             val snapshot = TechnicalAnalysisEngine.analyze(candles, strategy)
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.AI_SIGNAL) }
-            val currentSignal = _terminalState.value.signalAnalysis ?: SignalEngine.evaluate(candles, snapshot, strategy)
+            val selectedModelId = selectedMlModelId.value
+            val selectedModel = selectableMlModels.value.firstOrNull { it.modelId == selectedModelId }
+            val modelTag = selectedModel?.displayName ?: "XGBoost Ensemble"
+            val currentSignal = _terminalState.value.signalAnalysis
+                ?: LocalMlModelEngine.evaluate(candles, snapshot, strategy, selectedModelId)
             val directionToUse = forcedDirection ?: currentSignal.direction
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.STRATEGY_VALIDATION) }
@@ -923,7 +999,7 @@ class TradingViewModel(
                     marketRegime = snapshot.regime.name,
                     confidenceScore = currentSignal.confidenceScore,
                     calibratedProbability = currentSignal.calibratedProbability,
-                    explanation = "${currentSignal.explanation} [Corr: ${dto.correlation_id}]"
+                    explanation = "${currentSignal.explanation} [Model: $modelTag | Corr: ${dto.correlation_id}]"
                 )
                 localRepository.createTrade(settledTrade)
 
@@ -969,7 +1045,7 @@ class TradingViewModel(
                 marketRegime = snapshot.regime.name,
                 confidenceScore = currentSignal.confidenceScore,
                 calibratedProbability = currentSignal.calibratedProbability,
-                explanation = currentSignal.explanation
+                explanation = "${currentSignal.explanation} [Model: $modelTag]"
             )
             localRepository.createTrade(pendingTrade)
 
@@ -1602,7 +1678,356 @@ class TradingViewModel(
     fun resetSimulationBalance() {
         viewModelScope.launch {
             localRepository.updateUserBalanceAndMode(currentUserId, 10000.0, ExecutionMode.SIMULATION, markSavedTimestamp = true)
-                .onSuccess { _snackbarMessage.value = "รีเซ็ตยอด Simulation Balance ใน SQLite เป็น $10,000.00 แล้ว" }
+                .onSuccess {
+                    _livePracticeSession.update { it?.copy(practiceBalance = 10000.0) }
+                    _snackbarMessage.value = "รีเซ็ตยอด Simulation Balance ใน SQLite เป็น $10,000.00 แล้ว"
+                }
+        }
+    }
+
+    // --- Dual-Mode Practice Account Sign-In & Selectable ML Model Controls ---
+
+    fun clearAuthError() {
+        _authError.value = null
+    }
+
+    fun selectActiveMlModel(modelId: String) {
+        viewModelScope.launch {
+            val cleanId = modelId.trim().ifBlank { LocalMlModelEngine.MODEL_XGB_ENSEMBLE }
+            credentialVault.saveSelectedMlModelId(cleanId)
+            val chosen = selectableMlModels.value.firstOrNull { it.modelId == cleanId }
+            if (chosen?.origin == MlModelOrigin.FASTAPI_BACKEND && !chosen.isActiveOnBackend) {
+                val baseUrl = integrationSettings.value.backendBaseUrl
+                if (backendClient.isValidHttpUrl(baseUrl) && _backendHealth.value.connected) {
+                    backendClient.promoteMlModel(baseUrl, credentialVault.getBackendToken(), cleanId)
+                        .onSuccess {
+                            refreshMlModelsInternal(baseUrl, credentialVault.getBackendToken(), _terminalState.value.selectedInstrument)
+                        }
+                }
+            }
+            val currentCandles = _terminalState.value.candles
+            if (currentCandles.size >= 25) {
+                applyAnalysis(currentCandles, _terminalState.value.streamTransport, null)
+            }
+            val label = chosen?.displayName ?: cleanId
+            _snackbarMessage.value = "เปลี่ยนโมเดล ML สำหรับเทรด Practice เป็น $label แล้ว"
+        }
+    }
+
+    fun signInPracticeAccount(
+        email: String,
+        password: String,
+        displayName: String,
+        connectionMode: PracticeConnectionMode,
+        backendBaseUrl: String,
+        backendWsUrl: String,
+        backendToken: String?,
+        rememberSession: Boolean
+    ) {
+        viewModelScope.launch {
+            _authError.value = null
+            val cleanEmail = email.trim()
+            val cleanName = displayName.trim().ifBlank {
+                cleanEmail.substringBefore("@").ifBlank { "Practice Trader" }
+            }
+            val atIndex = cleanEmail.indexOf('@')
+            if (atIndex <= 0 || cleanEmail.indexOf('.', atIndex) <= atIndex + 1) {
+                _authError.value = "กรุณากรอกอีเมลบัญชี Practice ที่ถูกต้อง (เช่น trader@example.com)"
+                return@launch
+            }
+            if (password.length < 4) {
+                _authError.value = "กรุณากรอกรหัสผ่านอย่างน้อย 4 ตัวอักษร (เข้ารหัสด้วย Android Keystore AES-256)"
+                return@launch
+            }
+
+            _isAuthBusy.value = true
+            try {
+                // Always lock execution mode to SIMULATION when signing into Practice
+                localRepository.updateUserBalanceAndMode(
+                    userId = currentUserId,
+                    newBalance = currentBalance(),
+                    mode = ExecutionMode.SIMULATION,
+                    markSavedTimestamp = true
+                )
+                localRepository.updateDisplayName(currentUserId, cleanName)
+
+                if (connectionMode == PracticeConnectionMode.HYBRID_BACKEND) {
+                    val trimmedBaseUrl = backendBaseUrl.trim()
+                    if (!backendClient.isValidHttpUrl(trimmedBaseUrl)) {
+                        _authError.value = "กรุณาระบุ FastAPI Backend URL (http:// หรือ https://) สำหรับโหมด Hybrid"
+                        _isAuthBusy.value = false
+                        return@launch
+                    }
+                    val effectiveToken = backendToken?.takeIf { it.isNotBlank() }
+                        ?: credentialVault.getBackendToken()
+                    val willSendSecret = !effectiveToken.isNullOrBlank() || password.isNotBlank()
+                    if (!backendClient.isSafeTokenTransport(trimmedBaseUrl, willSendSecret)) {
+                        _authError.value = "คำเตือนความปลอดภัย: ต้องใช้ https:// เมื่อส่งรหัสผ่านหรือ Token ไปยังโฮสต์ภายนอก"
+                        _isAuthBusy.value = false
+                        return@launch
+                    }
+
+                    val existingCfg = integrationSettings.value
+                    credentialVault.saveIntegrationSettings(
+                        backendBaseUrl = trimmedBaseUrl,
+                        backendWsUrl = backendWsUrl.trim(),
+                        telegramChatId = existingCfg.telegramChatId,
+                        notifyOnSignal = existingCfg.notifyOnSignal,
+                        notifyOnTradeResult = existingCfg.notifyOnTradeResult,
+                        notifyOnRiskStop = existingCfg.notifyOnRiskStop,
+                        notifyDailySummary = existingCfg.notifyDailySummary,
+                        newBackendToken = backendToken?.takeIf { it.isNotBlank() },
+                        newTelegramBotToken = null,
+                        enableLocalNotifications = existingCfg.enableLocalNotifications
+                    )
+
+                    val loginRes = backendClient.loginPracticeAccount(
+                        baseUrl = trimmedBaseUrl,
+                        bearerToken = effectiveToken,
+                        email = cleanEmail,
+                        password = password,
+                        displayName = cleanName,
+                        rememberSession = rememberSession
+                    )
+                    if (loginRes.isSuccess) {
+                        val session = loginRes.getOrThrow().copy(
+                            isAuthenticated = true,
+                            hasSavedCredentials = rememberSession
+                        )
+                        credentialVault.savePracticeSession(
+                            authenticated = true,
+                            email = cleanEmail,
+                            password = password,
+                            displayName = cleanName,
+                            connectionMode = PracticeConnectionMode.HYBRID_BACKEND,
+                            rememberSession = rememberSession,
+                            connectorName = session.connectorName,
+                            sessionId = session.sessionId,
+                            balance = session.practiceBalance,
+                            statusDetail = session.statusDetail
+                        )
+                        localRepository.updateUserBalanceAndMode(
+                            userId = currentUserId,
+                            newBalance = session.practiceBalance,
+                            mode = ExecutionMode.SIMULATION,
+                            markSavedTimestamp = true
+                        )
+                        _livePracticeSession.value = session
+                        _backendHealth.value = backendClient.checkHealth(trimmedBaseUrl, effectiveToken)
+                        startMarketStream()
+                        _snackbarMessage.value = "เชื่อมต่อบัญชี Practice (${session.connectorName}) สำเร็จ"
+                    } else {
+                        val safeErr = SecretRedactor.redact(
+                            loginRes.exceptionOrNull()?.localizedMessage,
+                            effectiveToken,
+                            password
+                        ).ifBlank { "ไม่สามารถเชื่อมต่อ FastAPI Practice Backend ได้" }
+                        _authError.value = safeErr
+                        _snackbarMessage.value = safeErr
+                    }
+                } else {
+                    val localBalance = currentBalance()
+                    val latestPrice = _terminalState.value.candles.lastOrNull()?.close ?: 1.0845
+                    val sessionId = "sim-${UUID.randomUUID().toString().take(8)}"
+                    val statusMsg = "บัญชี Practice บนเครื่องพร้อมทดสอบ (Room SQLite + On-Device ML)"
+                    credentialVault.savePracticeSession(
+                        authenticated = true,
+                        email = cleanEmail,
+                        password = password,
+                        displayName = cleanName,
+                        connectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE,
+                        rememberSession = rememberSession,
+                        connectorName = "Local On-Device Practice",
+                        sessionId = sessionId,
+                        balance = localBalance,
+                        statusDetail = statusMsg
+                    )
+                    _livePracticeSession.value = PracticeSessionState(
+                        isAuthenticated = true,
+                        email = cleanEmail,
+                        emailMasked = SecureCredentialVault.maskEmail(cleanEmail),
+                        displayName = cleanName,
+                        accountType = "PRACTICE",
+                        connectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE,
+                        connected = true,
+                        connectorName = "Local On-Device Practice",
+                        practiceBalance = localBalance,
+                        marketPrice = latestPrice,
+                        latencyMs = 1.2,
+                        rememberSession = rememberSession,
+                        statusDetail = statusMsg,
+                        sessionId = sessionId,
+                        hasSavedCredentials = rememberSession
+                    )
+                    startMarketStream()
+                    _snackbarMessage.value = "ลงชื่อเข้าใช้ Standalone Practice สำเร็จ (SIM Locked)"
+                }
+            } finally {
+                _isAuthBusy.value = false
+            }
+        }
+    }
+
+    fun quickEnterStandalonePractice() {
+        viewModelScope.launch {
+            _authError.value = null
+            _isAuthBusy.value = true
+            try {
+                val existingEmail = practiceSession.value.email.ifBlank { "demo.practice@iqtrading.local" }
+                val existingName = (profileState.value as? LocalUiState.Success)?.data?.displayName
+                    ?.ifBlank { "Practice Demo" } ?: "Practice Demo"
+                val localBalance = currentBalance()
+                val latestPrice = _terminalState.value.candles.lastOrNull()?.close ?: 1.0845
+                val sessionId = "demo-${UUID.randomUUID().toString().take(8)}"
+                val statusMsg = "โหมดทดสอบ Practice บนเครื่องพร้อมใช้งานทันที (ไม่ต้องรัน Backend)"
+
+                localRepository.updateUserBalanceAndMode(
+                    userId = currentUserId,
+                    newBalance = localBalance,
+                    mode = ExecutionMode.SIMULATION,
+                    markSavedTimestamp = true
+                )
+                credentialVault.savePracticeSession(
+                    authenticated = true,
+                    email = existingEmail,
+                    password = null,
+                    displayName = existingName,
+                    connectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE,
+                    rememberSession = true,
+                    connectorName = "Local On-Device Practice",
+                    sessionId = sessionId,
+                    balance = localBalance,
+                    statusDetail = statusMsg
+                )
+                _livePracticeSession.value = PracticeSessionState(
+                    isAuthenticated = true,
+                    email = existingEmail,
+                    emailMasked = SecureCredentialVault.maskEmail(existingEmail),
+                    displayName = existingName,
+                    accountType = "PRACTICE",
+                    connectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE,
+                    connected = true,
+                    connectorName = "Local On-Device Practice",
+                    practiceBalance = localBalance,
+                    marketPrice = latestPrice,
+                    latencyMs = 1.0,
+                    rememberSession = true,
+                    statusDetail = statusMsg,
+                    sessionId = sessionId,
+                    hasSavedCredentials = practiceSession.value.hasSavedCredentials
+                )
+                startMarketStream()
+                _snackbarMessage.value = "เข้าสู่โหมดทดสอบ Practice บนเครื่องแล้ว (SIMULATION Locked)"
+            } finally {
+                _isAuthBusy.value = false
+            }
+        }
+    }
+
+    fun testPracticeConnection() {
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            try {
+                val current = practiceSession.value
+                val baseUrl = integrationSettings.value.backendBaseUrl
+                val token = credentialVault.getBackendToken()
+                if (current.connectionMode == PracticeConnectionMode.HYBRID_BACKEND && backendClient.isValidHttpUrl(baseUrl)) {
+                    val statusRes = backendClient.fetchPracticeStatus(
+                        baseUrl = baseUrl,
+                        bearerToken = token,
+                        rawEmail = current.email,
+                        displayName = current.displayName,
+                        rememberSession = current.rememberSession
+                    )
+                    val resolved = if (statusRes.isSuccess && statusRes.getOrNull()?.connected == true) {
+                        statusRes
+                    } else {
+                        val savedEmail = credentialVault.getPracticeEmail()
+                        val savedPass = credentialVault.getPracticePassword()
+                        if (!savedEmail.isNullOrBlank() && !savedPass.isNullOrBlank()) {
+                            backendClient.loginPracticeAccount(
+                                baseUrl = baseUrl,
+                                bearerToken = token,
+                                email = savedEmail,
+                                password = savedPass,
+                                displayName = current.displayName,
+                                rememberSession = current.rememberSession
+                            )
+                        } else statusRes
+                    }
+                    resolved.onSuccess { refreshed ->
+                        _livePracticeSession.value = refreshed.copy(
+                            isAuthenticated = current.isAuthenticated,
+                            hasSavedCredentials = current.hasSavedCredentials
+                        )
+                        _backendHealth.value = backendClient.checkHealth(baseUrl, token)
+                        _snackbarMessage.value = "ทดสอบการเชื่อมต่อ Practice สำเร็จ: ${refreshed.connectorName} (${String.format("%.1f", refreshed.latencyMs)}ms)"
+                    }.onFailure { err ->
+                        val safeErr = SecretRedactor.redact(err.localizedMessage, token).ifBlank { "Backend offline" }
+                        _snackbarMessage.value = "เชื่อมต่อ Hybrid Practice ไม่สำเร็จ: $safeErr"
+                    }
+                } else {
+                    val price = _terminalState.value.candles.lastOrNull()?.close ?: 1.0845
+                    val bal = currentBalance()
+                    _livePracticeSession.value = current.copy(
+                        connected = true,
+                        connectorName = "Local On-Device Practice",
+                        practiceBalance = bal,
+                        marketPrice = price,
+                        latencyMs = 1.1,
+                        statusDetail = "Room SQLite & On-Device ML พร้อมทดสอบ (${databaseStats.value.totalTrades} ไม้ในเครื่อง)"
+                    )
+                    _snackbarMessage.value = "ทดสอบ Standalone Practice ผ่าน (Balance $${format2(bal)} • SIM Locked)"
+                }
+            } finally {
+                _isAuthBusy.value = false
+            }
+        }
+    }
+
+    fun signOutPracticeAccount(clearSavedCredentials: Boolean = false) {
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            try {
+                val policy = currentRiskPolicy()
+                if (policy.autoTradeEnabled) {
+                    localRepository.saveRiskPolicy(policy.copy(autoTradeEnabled = false))
+                }
+                backendClient.disconnectTickStream()
+
+                val baseUrl = integrationSettings.value.backendBaseUrl
+                if (practiceSession.value.connectionMode == PracticeConnectionMode.HYBRID_BACKEND &&
+                    backendClient.isValidHttpUrl(baseUrl)
+                ) {
+                    backendClient.logoutPracticeAccount(baseUrl, credentialVault.getBackendToken())
+                }
+
+                credentialVault.clearPracticeSession(clearSavedCredentials)
+                val prev = practiceSession.value
+                _livePracticeSession.value = PracticeSessionState(
+                    isAuthenticated = false,
+                    email = if (clearSavedCredentials) "" else prev.email,
+                    emailMasked = if (clearSavedCredentials) "" else prev.emailMasked,
+                    displayName = prev.displayName,
+                    accountType = "PRACTICE",
+                    connectionMode = prev.connectionMode,
+                    connected = false,
+                    connectorName = prev.connectorName,
+                    practiceBalance = prev.practiceBalance,
+                    rememberSession = if (clearSavedCredentials) false else prev.rememberSession,
+                    statusDetail = "ออกจากระบบบัญชี Practice แล้ว",
+                    sessionId = "",
+                    hasSavedCredentials = !clearSavedCredentials && prev.hasSavedCredentials
+                )
+                _authError.value = null
+                _snackbarMessage.value = if (clearSavedCredentials) {
+                    "ออกจากระบบและล้างข้อมูลรหัสผ่านที่เข้ารหัสแล้ว"
+                } else {
+                    "ออกจากระบบบัญชี Practice แล้ว"
+                }
+            } finally {
+                _isAuthBusy.value = false
+            }
         }
     }
 

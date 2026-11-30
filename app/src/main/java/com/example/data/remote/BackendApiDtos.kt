@@ -23,6 +23,8 @@ import com.example.model.OrderLifecycleEvent
 import com.example.model.OrderLifecycleState
 import com.example.model.PerformanceAnalyticsReport
 import com.example.model.PerformanceBreakdownRow
+import com.example.model.PracticeConnectionMode
+import com.example.model.PracticeSessionState
 import com.example.model.ReconcileSummary
 import com.example.model.ReplaySessionState
 import com.example.model.RiskPolicy
@@ -945,3 +947,50 @@ data class IQAirResponseDto(
         detail = detail
     )
 }
+
+@JsonClass(generateAdapter = true)
+data class PracticeLoginRequestDto(
+    val email: String,
+    val password: String,
+    val account_type: String = "PRACTICE",
+    val reset_balance: Double? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class PracticeSessionResponseDto(
+    val authenticated: Boolean = false,
+    val connected: Boolean = false,
+    val email_masked: String = "practice@local",
+    val account_type: String = "PRACTICE",
+    val connector_name: String = "IQ Option Broker (PRACTICE)",
+    val balance: Double = 10000.0,
+    val latency_ms: Double = 0.0,
+    val market_price: Double = 0.0,
+    val simulation_locked: Boolean = true,
+    val session_id: String = "",
+    val status_detail: String = "",
+    val checked_at: String = ""
+) {
+    fun toDomain(
+        rawEmail: String = "",
+        displayName: String = "Practice Trader",
+        rememberSession: Boolean = true
+    ): PracticeSessionState = PracticeSessionState(
+        isAuthenticated = authenticated,
+        email = rawEmail,
+        emailMasked = email_masked,
+        displayName = displayName,
+        accountType = account_type,
+        connectionMode = PracticeConnectionMode.HYBRID_BACKEND,
+        connected = connected,
+        connectorName = connector_name,
+        practiceBalance = balance,
+        marketPrice = market_price,
+        latencyMs = latency_ms,
+        rememberSession = rememberSession,
+        statusDetail = status_detail,
+        sessionId = session_id,
+        hasSavedCredentials = rawEmail.isNotBlank()
+    )
+}
+

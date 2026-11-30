@@ -95,6 +95,9 @@ class TradeExecutionEngine:
         self._connector = connector
         self._allow_live_trading = allow_live_trading
 
+    def set_connector(self, connector: BrokerConnector) -> None:
+        self._connector = connector
+
     @staticmethod
     def today_key() -> str:
         return datetime.now(timezone.utc).strftime("%Y-%m-%d")

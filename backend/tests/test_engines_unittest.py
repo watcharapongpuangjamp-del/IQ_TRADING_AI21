@@ -836,21 +836,149 @@ class TestPurePythonEngines(unittest.TestCase):
         self.assertIn("macro_impact_score", res)
 
     def test_iqoption_broker_connector(self):
-        connector = IQOptionBrokerConnector(email="test@iqoption.com", password="demo", balance_mode="PRACTICE", initial_balance=10000.0)
+        connector = IQOptionBrokerConnector(
+            email="trader.practice@iqoption.com",
+            password="demo_password_secret",
+            balance_mode="PRACTICE",
+            initial_balance=10000.0,
+        )
+        self.assertEqual(connector.email_masked, "tr***@iqoption.com")
+        self.assertIn("iq_option_practice_account", connector.get_capabilities())
+        self.assertIn("DEMO_ORDERS", connector.get_capabilities())
+
+        bad_connector = IQOptionBrokerConnector(email="invalid-email", password="pw", balance_mode="PRACTICE")
+        with self.assertRaises(ValueError):
+            asyncio.run(bad_connector.connect())
+
         async def run_test():
             self.assertTrue(await connector.connect())
             self.assertTrue(connector.connected)
             self.assertFalse(connector.live_authorized)
+            self.assertTrue(connector.session_id.startswith("iq_prac_"))
+            tick = await connector.get_market_data("EUR/USD")
+            self.assertGreater(tick["price"], 0.0)
             balance = await connector.get_balance()
             self.assertEqual(balance, 10000.0)
             candles = await connector.get_candles("EUR/USD", "1m", limit=30)
             self.assertEqual(len(candles), 30)
+            dry_run = await run_broker_dry_run_probe(
+                connector=connector,
+                allow_live_trading=False,
+                instrument="EUR/USD",
+            )
+            self.assertTrue(dry_run["connected"])
+            self.assertTrue(dry_run["dry_run_passed"])
+            self.assertTrue(dry_run["simulation_locked"])
             order = await connector.submit_order("EUR/USD", "1m", "CALL", 50.0, 60, "corr_123")
-            self.assertEqual(order.status, "SETTLED")
+            self.assertIn(order.status, ("WON", "LOST"))
+            self.assertEqual(order.lifecycle_state, "SETTLED")
+            self.assertIn(order.settlement_outcome, ("WON", "LOST"))
             self.assertIsNotNone(order.broker_order_id)
             await connector.disconnect()
             self.assertFalse(connector.connected)
+            self.assertEqual(connector.session_id, "")
         asyncio.run(run_test())
+
+    def test_practice_auth_endpoints_and_connector_swap(self):
+        try:
+            from fastapi.testclient import TestClient  # type: ignore
+        except ImportError:
+            self.skipTest("fastapi is not installed in this Android build container")
+            return
+
+        import tempfile
+        from pathlib import Path
+        from app.config import Settings
+        from app.database import create_engine_and_session
+        from app.main import create_app
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "practice_test.db"
+            artifacts_dir = Path(tmpdir) / "artifacts"
+            artifacts_dir.mkdir(parents=True, exist_ok=True)
+            test_settings = Settings(
+                app_env="development",
+                database_url=f"sqlite:///{db_path}",
+                api_bearer_token="unit_test_bearer_token",
+                allow_live_trading=False,
+                broker_adapter="simulation",
+                model_artifacts_dir=str(artifacts_dir),
+            )
+            test_engine, test_session_local = create_engine_and_session(test_settings.database_url)
+            app = create_app(custom_settings=test_settings)
+
+            from app.database import get_db, Base
+            Base.metadata.create_all(bind=test_engine)
+
+            def override_db():
+                db = test_session_local()
+                try:
+                    yield db
+                finally:
+                    db.close()
+
+            app.dependency_overrides[get_db] = override_db
+            headers = {"Authorization": "Bearer unit_test_bearer_token"}
+            secret_pw = "MySuperSecretPracticePassword99!"
+
+            with TestClient(app) as client:
+                bad_email = client.post(
+                    "/api/v1/auth/practice-login",
+                    json={"email": "not-an-email", "password": secret_pw, "account_type": "PRACTICE"},
+                    headers=headers,
+                )
+                self.assertEqual(bad_email.status_code, 400)
+
+                login_res = client.post(
+                    "/api/v1/auth/practice-login",
+                    json={
+                        "email": "alex.quant@iqoption.com",
+                        "password": secret_pw,
+                        "account_type": "PRACTICE",
+                        "reset_balance": 12500.0,
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(login_res.status_code, 200, login_res.text)
+                body = login_res.json()
+                self.assertTrue(body["authenticated"])
+                self.assertTrue(body["connected"])
+                self.assertTrue(body["simulation_locked"])
+                self.assertEqual(body["account_type"], "PRACTICE")
+                self.assertEqual(body["email_masked"], "al***@iqoption.com")
+                self.assertAlmostEqual(body["balance"], 12500.0, places=2)
+                self.assertGreater(body["market_price"], 0.0)
+                self.assertNotIn(secret_pw, login_res.text)
+
+                status_res = client.get("/api/v1/auth/practice-status", headers=headers)
+                self.assertEqual(status_res.status_code, 200)
+                self.assertTrue(status_res.json()["authenticated"])
+                self.assertEqual(status_res.json()["connector_name"], "IQ Option Broker (PRACTICE)")
+
+                order_res = client.post(
+                    "/api/v1/orders",
+                    json={
+                        "instrument": "EUR/USD",
+                        "timeframe": "1m",
+                        "direction": "CALL",
+                        "amount": 25.0,
+                        "expiry_seconds": 60,
+                        "mode": "SIMULATION",
+                        "idempotency_key": "prac_idem_001",
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(order_res.status_code, 200, order_res.text)
+                self.assertIn(order_res.json()["status"], ("WON", "LOST"))
+                self.assertEqual(order_res.json()["lifecycle_state"], "SETTLED")
+
+                logout_res = client.post("/api/v1/auth/practice-logout", headers=headers)
+                self.assertEqual(logout_res.status_code, 200)
+                self.assertFalse(logout_res.json()["authenticated"])
+                self.assertEqual(logout_res.json()["connector_name"], "simulation_connector")
+                self.assertTrue(logout_res.json()["simulation_locked"])
+
+            test_engine.dispose()
 
 
 if __name__ == "__main__":

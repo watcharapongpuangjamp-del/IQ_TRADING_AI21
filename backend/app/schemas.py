@@ -702,3 +702,25 @@ class IQAirResponse(BaseModel):
     macro_impact_score: float
     source: str
     detail: str
+
+
+class PracticeLoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=150)
+    password: str = Field(..., min_length=1, max_length=200)
+    account_type: str = Field(default="PRACTICE", pattern="^(PRACTICE)$")
+    reset_balance: Optional[float] = Field(default=None, ge=100.0, le=1_000_000.0)
+
+
+class PracticeSessionResponse(BaseModel):
+    authenticated: bool
+    connected: bool
+    email_masked: str
+    account_type: str = "PRACTICE"
+    connector_name: str
+    balance: float = 0.0
+    latency_ms: float = 0.0
+    market_price: float = 0.0
+    simulation_locked: bool = True
+    session_id: str = ""
+    status_detail: str
+    checked_at: datetime

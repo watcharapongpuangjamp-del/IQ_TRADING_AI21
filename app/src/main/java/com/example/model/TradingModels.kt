@@ -648,3 +648,56 @@ data class IQAirReport(
     val detail: String = ""
 )
 
+enum class PracticeConnectionMode(val label: String, val subtitle: String) {
+    STANDALONE_ON_DEVICE(
+        label = "Standalone Practice",
+        subtitle = "ทำงานสมบูรณ์บนมือถือทันที (Room SQLite + On-Device ML)"
+    ),
+    HYBRID_BACKEND(
+        label = "Hybrid FastAPI",
+        subtitle = "เชื่อมต่อ Python FastAPI + IQ Option Practice Broker"
+    );
+
+    companion object {
+        fun safeValueOf(raw: String?): PracticeConnectionMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: STANDALONE_ON_DEVICE
+    }
+}
+
+data class PracticeSessionState(
+    val isAuthenticated: Boolean = false,
+    val email: String = "",
+    val emailMasked: String = "",
+    val displayName: String = "Practice Trader",
+    val accountType: String = "PRACTICE",
+    val connectionMode: PracticeConnectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE,
+    val connected: Boolean = false,
+    val connectorName: String = "Local On-Device Practice",
+    val practiceBalance: Double = 10000.0,
+    val marketPrice: Double = 0.0,
+    val latencyMs: Double = 0.0,
+    val rememberSession: Boolean = true,
+    val statusDetail: String = "กรุณาลงชื่อเข้าใช้บัญชี Practice เพื่อเริ่มทดสอบการเทรด",
+    val sessionId: String = "",
+    val hasSavedCredentials: Boolean = false
+)
+
+enum class MlModelOrigin(val label: String) {
+    ON_DEVICE("On-Device ML"),
+    FASTAPI_BACKEND("FastAPI ML")
+}
+
+data class SelectableMlModel(
+    val modelId: String,
+    val displayName: String,
+    val algorithm: String,
+    val origin: MlModelOrigin,
+    val accuracy: Double,
+    val brierScore: Double,
+    val isSelected: Boolean = false,
+    val isActiveOnBackend: Boolean = false,
+    val statusLabel: String = "READY",
+    val description: String = ""
+)
+
+

@@ -44,9 +44,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
+import com.example.engine.LocalMlModelEngine
 import com.example.model.BacktestReport
 import com.example.model.MlModelSummary
 import com.example.model.RiskPolicy
+import com.example.model.SelectableMlModel
 import com.example.model.StrategyConfig
 import com.example.model.StrategyModuleSummary
 import com.example.model.StrategySelectionReport
@@ -80,6 +82,9 @@ fun StrategyRiskScreen(
     backtestReport: BacktestReport? = null,
     isBacktestBusy: Boolean = false,
     onRunBacktest: (instrument: String, timeframe: Timeframe, strategyId: String, stakeAmount: Double) -> Unit = { _, _, _, _ -> },
+    selectableMlModels: List<SelectableMlModel> = LocalMlModelEngine.BUILTIN_MODELS,
+    selectedMlModelId: String = LocalMlModelEngine.MODEL_XGB_ENSEMBLE,
+    onSelectMlModel: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
@@ -448,7 +453,10 @@ fun StrategyRiskScreen(
                         onTrainModel = onTrainMlModel,
                         onPromoteModel = onPromoteMlModel,
                         onCheckDrift = onCheckMlDrift,
-                        onRollbackModel = onRollbackMlModel
+                        onRollbackModel = onRollbackMlModel,
+                        selectableMlModels = selectableMlModels,
+                        selectedMlModelId = selectedMlModelId,
+                        onSelectMlModel = onSelectMlModel
                     )
                 }
             } else {
