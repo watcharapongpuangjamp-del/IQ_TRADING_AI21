@@ -159,11 +159,12 @@ interface LocalOrderLedgerDao {
     suspend fun attachBrokerOrderWithEvent(
         localOrderId: String,
         brokerOrderId: String,
+        expectedStatuses: List<String>,
         status: String,
         updatedAtMillis: Long,
         event: LocalOrderLifecycleEventEntity
     ): Boolean {
-        val changed = attachBrokerOrder(localOrderId, brokerOrderId, status, updatedAtMillis)
+        val changed = attachBrokerOrder(localOrderId, brokerOrderId, expectedStatuses, status, updatedAtMillis)
         if (changed != 1) return false
         appendLifecycleEvent(event)
         return true
@@ -171,11 +172,13 @@ interface LocalOrderLedgerDao {
 
     @Query(
         "UPDATE local_order_intents SET brokerOrderId = :brokerOrderId, status = :status, " +
-            "updatedAtMillis = :updatedAtMillis WHERE localOrderId = :localOrderId"
+            "updatedAtMillis = :updatedAtMillis WHERE localOrderId = :localOrderId " +
+            "AND status IN (:expectedStatuses)"
     )
     suspend fun attachBrokerOrder(
         localOrderId: String,
         brokerOrderId: String,
+        expectedStatuses: List<String>,
         status: String,
         updatedAtMillis: Long
     ): Int
