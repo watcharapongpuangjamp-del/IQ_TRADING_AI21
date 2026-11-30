@@ -4,6 +4,10 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.remote.BackendConnectorClient
+import com.example.data.broker.IqOptionPracticeReadOnlyGateway
+import com.example.data.broker.PracticeAccountController
+import com.example.data.broker.PracticeAccountState
+import com.example.data.broker.PracticeBrokerGateway
 import com.example.data.remote.MarketIntelligenceResponseDto
 import com.example.data.remote.OrderSubmitRequestDto
 import com.example.data.remote.ReplayEvaluationResponseDto
@@ -75,6 +79,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.math.BigDecimal
+import java.util.Currency
 
 sealed interface LocalUiState<out T> {
     data object Loading : LocalUiState<Nothing>
@@ -134,8 +140,19 @@ class TradingViewModel(
     private val notificationHelper: TradingNotificationHelper,
     private val currentUserId: String = "local_trader",
     private val userDisplayName: String = "Local Trader",
-    private val userEmail: String? = null
+    private val userEmail: String? = null,
+    private val practiceGateway: PracticeBrokerGateway = IqOptionPracticeReadOnlyGateway()
 ) : ViewModel() {
+
+    private val practiceAccountController = PracticeAccountController(
+        gateway = practiceGateway,
+        persistCredentials = { email, password ->
+            credentialVault.saveIqOptionCredentials(email, password)
+        },
+        clearPersistedCredentials = {
+            credentialVault.clearIqOptionCredentials()
+        }
+    )
 
     private val simEngine = MarketSimulationEngine()
     private val _terminalState = MutableStateFlow(TerminalUiState())
@@ -1721,14 +1738,14 @@ class TradingViewModel(
     }
 
     /**
-     * Fail closed until a native IQ Option protocol adapter is implemented and verified.
-     * The current Python connector in this repository is a simulator, not a broker session.
-     * Never send account credentials to that simulator or mark its response as broker-verified.
+     * Connects only to the read-only native PRACTICE gateway.
+     * No FastAPI endpoint is used and no order can be submitted in this milestone.
      */
     fun connectPracticeAccount(email: String, password: String, rememberCredentials: Boolean) {
+        if (_terminalState.value.connectionState == "CONNECTING") return
         _terminalState.update {
             it.copy(
-                connectionState = "UNSUPPORTED",
+                connectionState = "CONNECTING",
                 sessionVerified = false,
                 accountMode = "UNVERIFIED",
                 brokerBalance = null,
@@ -1738,25 +1755,109 @@ class TradingViewModel(
         _backendHealth.update {
             it.copy(
                 connected = false,
-                checking = false,
-                connectorName = "Native IQ Option Connector — NOT IMPLEMENTED",
+                checking = true,
+                connectorName = "Native IQ Option PRACTICE — READ ONLY",
                 liveAuthorized = false,
-                statusMessage = "Practice broker connection is unavailable: current Python connector generates simulated data and is not a verified IQ Option session."
+                statusMessage = "Authenticating directly with IQ Option; account mode and balance must be verified."
             )
         }
-        _snackbarMessage.value =
-            "ยังเชื่อมต่อ IQ Option PRACTICE จริงไม่ได้: Connector ปัจจุบันเป็นตัวจำลอง จึงไม่ส่งอีเมล/รหัสผ่าน และไม่อนุญาตส่งคำสั่งผ่านเส้นทางนี้"
+
+        viewModelScope.launch {
+            val result = practiceAccountController.connect(
+                email = email,
+                password = password.toCharArray(),
+                rememberCredentials = rememberCredentials
+            )
+            when (result) {
+                is PracticeAccountState.Connected -> {
+                    val session = result.session
+                    val fractionDigits = Currency.getInstance(session.currencyCode).defaultFractionDigits
+                    val displayBalance = BigDecimal(session.balanceMinor)
+                        .movePointLeft(fractionDigits)
+                        .toDouble()
+                    _terminalState.update {
+                        it.copy(
+                            connectionState = "CONNECTED",
+                            sessionVerified = true,
+                            accountMode = "PRACTICE",
+                            accountDisplayLabel = "IQ Option PRACTICE (Read Only)",
+                            brokerBalance = displayBalance,
+                            realAccountLocked = true
+                        )
+                    }
+                    _backendHealth.update {
+                        it.copy(
+                            connected = true,
+                            checking = false,
+                            connectorName = "Native IQ Option PRACTICE — READ ONLY",
+                            liveAuthorized = false,
+                            statusMessage = "PRACTICE profile and broker balance verified. Market data and order execution are not enabled yet."
+                        )
+                    }
+                    _snackbarMessage.value =
+                        "เชื่อมต่อบัญชี PRACTICE และตรวจสอบยอดเงินจาก Broker แล้ว — ขณะนี้เป็นโหมดอ่านข้อมูลเท่านั้น"
+                }
+                is PracticeAccountState.ChallengeRequired -> {
+                    _terminalState.update {
+                        it.copy(
+                            connectionState = "CHALLENGE_REQUIRED",
+                            sessionVerified = false,
+                            accountMode = "UNVERIFIED",
+                            brokerBalance = null,
+                            realAccountLocked = true
+                        )
+                    }
+                    _backendHealth.update {
+                        it.copy(
+                            connected = false,
+                            checking = false,
+                            liveAuthorized = false,
+                            statusMessage = result.message
+                        )
+                    }
+                    _snackbarMessage.value = result.message
+                }
+                is PracticeAccountState.Failed -> {
+                    _terminalState.update {
+                        it.copy(
+                            connectionState = "FAILED",
+                            sessionVerified = false,
+                            accountMode = "UNVERIFIED",
+                            brokerBalance = null,
+                            realAccountLocked = true
+                        )
+                    }
+                    _backendHealth.update {
+                        it.copy(
+                            connected = false,
+                            checking = false,
+                            liveAuthorized = false,
+                            statusMessage = result.message
+                        )
+                    }
+                    _snackbarMessage.value = result.message
+                }
+                PracticeAccountState.Connecting -> Unit
+                PracticeAccountState.Disconnected -> {
+                    _terminalState.update {
+                        it.copy(
+                            connectionState = "DISCONNECTED",
+                            sessionVerified = false,
+                            accountMode = "UNVERIFIED",
+                            brokerBalance = null,
+                            realAccountLocked = true
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun disconnectPracticeAccount() {
         viewModelScope.launch {
-            val settings = integrationSettings.value
-            val baseUrl = settings.backendBaseUrl
-            val token = credentialVault.getBackendToken()
-            if (backendClient.isValidHttpUrl(baseUrl)) {
-                backendClient.disconnectIqOptionPractice(baseUrl, token)
-            }
-            val localSimulationBalance = (profileState.value as? LocalUiState.Success)?.data?.simulationBalance ?: 10000.0
+            practiceAccountController.disconnect()
+            val localSimulationBalance =
+                (profileState.value as? LocalUiState.Success)?.data?.simulationBalance ?: 10000.0
             localRepository.updateUserBalanceAndMode(
                 currentUserId, localSimulationBalance, ExecutionMode.SIMULATION, markSavedTimestamp = true
             )
@@ -1768,10 +1869,20 @@ class TradingViewModel(
                     connectionState = "DISCONNECTED",
                     sessionVerified = false,
                     assetCatalog = emptyList(),
-                    assetCatalogSource = "DISCONNECTED"
+                    assetCatalogSource = "DISCONNECTED",
+                    realAccountLocked = true
                 )
             }
-            _snackbarMessage.value = "ตัดการเชื่อมต่อ IQ Option Practice แล้ว"
+            _backendHealth.update {
+                it.copy(
+                    connected = false,
+                    checking = false,
+                    liveAuthorized = false,
+                    connectorName = "Native IQ Option PRACTICE — DISCONNECTED",
+                    statusMessage = "IQ Option session disconnected."
+                )
+            }
+            _snackbarMessage.value = "ตัดการเชื่อมต่อ IQ Option PRACTICE แล้ว"
         }
     }
 
