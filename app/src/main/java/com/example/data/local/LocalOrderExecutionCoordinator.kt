@@ -22,7 +22,8 @@ class LocalOrderExecutionCoordinator(
         currencyCode: String,
         expirySeconds: Int,
         strategyId: String,
-        requestFingerprint: String
+        requestFingerprint: String,
+        idempotencyKey: String
     ): LocalOrderIntentEntity? {
         require(accountMode == "SIMULATION" || accountMode == "PRACTICE") {
             "Unsupported account mode: REAL execution is locked"
@@ -32,10 +33,10 @@ class LocalOrderExecutionCoordinator(
         require(expirySeconds > 0) { "Expiry must be positive" }
         require(instrument.isNotBlank() && strategyId.isNotBlank()) { "Instrument and strategy are required" }
         require(requestFingerprint.isNotBlank()) { "Request fingerprint is required" }
+        require(idempotencyKey.isNotBlank()) { "Stable idempotency key is required" }
 
         val now = nowMillis()
         val localOrderId = newId()
-        val idempotencyKey = newId()
         val intent = LocalOrderIntentEntity(
             localOrderId = localOrderId,
             idempotencyKey = idempotencyKey,
