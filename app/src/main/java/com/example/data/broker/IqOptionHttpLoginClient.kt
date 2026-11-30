@@ -68,18 +68,14 @@ class IqOptionHttpLoginClient(
             val response = client.newCall(request).execute()
             response.use { http ->
                 val authUrl = HttpUrl.get(LOGIN_URL)
-                val ssidCookie = http.headers("Set-Cookie")
-                    .asSequence()
-                    .mapNotNull { Cookie.parse(authUrl, it) }
-                    .firstOrNull { cookie ->
-                        cookie.name == "ssid" &&
-                            cookie.value.isNotBlank() &&
-                            cookie.secure &&
-                            cookie.matches(HttpUrl.get(WEBSOCKET_ORIGIN))
-                    }
+                val ssid = extractSecureSsid(
+                    setCookieHeaders = http.headers("Set-Cookie"),
+                    authUrl = authUrl,
+                    websocketUrl = HttpUrl.get(WEBSOCKET_ORIGIN)
+                )
 
-                if (http.isSuccessful && ssidCookie != null) {
-                    Result.Authenticated(ssidCookie.value)
+                if (http.isSuccessful && ssid != null) {
+                    Result.Authenticated(ssid)
                 } else if (http.code == 401 || http.code == 403) {
                     Result.Rejected(http.code, "AUTHENTICATION_REJECTED")
                 } else if (http.isSuccessful) {
@@ -103,5 +99,19 @@ class IqOptionHttpLoginClient(
         const val WEBSOCKET_ORIGIN = "https://iqoption.com/"
         const val USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/66.0.3359.139 Safari/537.36"
+
+        internal fun extractSecureSsid(
+            setCookieHeaders: List<String>,
+            authUrl: HttpUrl = HttpUrl.get(LOGIN_URL),
+            websocketUrl: HttpUrl = HttpUrl.get(WEBSOCKET_ORIGIN)
+        ): String? = setCookieHeaders.asSequence()
+            .mapNotNull { Cookie.parse(authUrl, it) }
+            .firstOrNull { cookie ->
+                cookie.name == "ssid" &&
+                    cookie.value.isNotBlank() &&
+                    cookie.secure &&
+                    cookie.matches(websocketUrl)
+            }
+            ?.value
     }
 }
