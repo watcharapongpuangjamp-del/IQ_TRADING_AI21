@@ -543,6 +543,12 @@ object IqOptionProtocolCodec {
      * Computes IQ Option's aligned expiration Unix timestamp and option_type_id.
      * - `3` = Turbo options (<= 5 min): minute-aligned with 30s purchase cutoff.
      * - `1` = Binary options (> 5 min): 15-minute (900s) slot-aligned with >= 300s buffer.
+     *
+     * For Binary, expirySeconds selects the contract interval/slot, not a promise
+     * that the position closes exactly expirySeconds after the fill. The broker
+     * aligns the contract to an eligible 15-minute boundary, so actual holding
+     * time can be longer. Callers must schedule settlement from this returned
+     * epoch and expose the computed remaining duration to risk/UI.
      */
     fun computeExpirationTimestamp(nowEpochSec: Long, expirySeconds: Int): Pair<Long, Int> {
         val minutes = max(1, (expirySeconds + 59) / 60)
