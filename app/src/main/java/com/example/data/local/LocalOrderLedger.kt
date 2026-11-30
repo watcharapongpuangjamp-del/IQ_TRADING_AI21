@@ -129,6 +129,46 @@ interface LocalOrderLedgerDao {
     )
     suspend fun markSubmissionUnknown(localOrderId: String, updatedAtMillis: Long): Int
 
+    @Transaction
+    suspend fun transitionWithEvent(
+        localOrderId: String,
+        expectedStatuses: List<String>,
+        newStatus: String,
+        updatedAtMillis: Long,
+        event: LocalOrderLifecycleEventEntity
+    ): Boolean {
+        val changed = transitionIfCurrent(localOrderId, expectedStatuses, newStatus, updatedAtMillis)
+        if (changed != 1) return false
+        appendLifecycleEvent(event)
+        return true
+    }
+
+    @Transaction
+    suspend fun markUnknownWithEvent(
+        localOrderId: String,
+        updatedAtMillis: Long,
+        event: LocalOrderLifecycleEventEntity
+    ): Boolean {
+        val changed = markSubmissionUnknown(localOrderId, updatedAtMillis)
+        if (changed != 1) return false
+        appendLifecycleEvent(event)
+        return true
+    }
+
+    @Transaction
+    suspend fun attachBrokerOrderWithEvent(
+        localOrderId: String,
+        brokerOrderId: String,
+        status: String,
+        updatedAtMillis: Long,
+        event: LocalOrderLifecycleEventEntity
+    ): Boolean {
+        val changed = attachBrokerOrder(localOrderId, brokerOrderId, status, updatedAtMillis)
+        if (changed != 1) return false
+        appendLifecycleEvent(event)
+        return true
+    }
+
     @Query(
         "UPDATE local_order_intents SET brokerOrderId = :brokerOrderId, status = :status, " +
             "updatedAtMillis = :updatedAtMillis WHERE localOrderId = :localOrderId"
