@@ -552,27 +552,18 @@ class TradingViewModel(
     }
 
     fun selectTradingInvestmentMode(mode: TradingInvestmentMode) {
-        val isCripsyPractice = _backendHealth.value.connected &&
-            _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true) &&
-            practiceSession.value.accountType.equals("PRACTICE", ignoreCase = true)
-        if (isCripsyPractice && mode != TradingInvestmentMode.BINARY) {
-            _snackbarMessage.value = "Cripsy Phase C1 รองรับ Classic Binary เท่านั้น; Blitz ต้องใช้ buy_blitz แยก ซึ่งยังไม่เปิดใช้งาน"
+        if (mode != TradingInvestmentMode.BINARY) {
+            _terminalState.update { it.copy(tradingInvestmentMode = TradingInvestmentMode.BINARY) }
+            _snackbarMessage.value = "ขณะนี้เปิดเฉพาะ Classic Binary; โหมดอื่นจะพัฒนาภายหลัง"
             return
         }
-        _terminalState.update { it.copy(tradingInvestmentMode = mode) }
+        _terminalState.update { it.copy(tradingInvestmentMode = TradingInvestmentMode.BINARY) }
         viewModelScope.launch {
             val current = activeStrategy()
-            val selectedExpiry = _terminalState.value.selectedTimeframe.defaultExpirySec
-            val newExpiry = when (mode) {
-                // Blitz is a dedicated seconds-based product; classic products follow the selected timeframe.
-                TradingInvestmentMode.BLITZ -> 60
-                TradingInvestmentMode.BINARY -> selectedExpiry
-                TradingInvestmentMode.DIGITAL -> selectedExpiry
-                TradingInvestmentMode.FUTURE -> selectedExpiry
-            }
-            localRepository.saveStrategy(current.copy(expirySeconds = newExpiry))
+            localRepository.saveStrategy(
+                current.copy(expirySeconds = IqOptionProtocolCodec.BINARY_CONTRACT_EXPIRY_SECONDS)
+            )
         }
-        _snackbarMessage.value = "เปลี่ยนโหมดการลงทุนเป็น ${mode.labelTh} แล้ว"
     }
 
     private fun startMarketStream() {
@@ -1393,22 +1384,16 @@ class TradingViewModel(
                 ?: SUPPORTED_INSTRUMENTS.first()
             val entryPrice = candles.last().close
             val investmentMode = _terminalState.value.tradingInvestmentMode
-            if (isCripsyPractice && investmentMode != TradingInvestmentMode.BINARY) {
+            if (investmentMode != TradingInvestmentMode.BINARY) {
                 finishPipeline(
                     ExecutionStage.IDLE,
-                    "Cripsy Phase C1 ใช้ Classic Binary เท่านั้น; Blitz ต้องใช้ buy_blitz แยก ซึ่งยังไม่เปิดใช้งาน"
+                    "Phase C1 เปิดเฉพาะ Classic Binary; โหมดอื่นยังไม่อนุญาตให้ส่งคำสั่ง"
                 )
                 return
             }
-            // Keep broker expiry aligned with the timeframe explicitly selected in Terminal.
-            // Classic Cripsy Binary accepts whole-minute durations; the broker may align the
-            // requested duration to its supported expiry schedule, so this is the requested target.
-            val executionExpirySeconds = when (investmentMode) {
-                TradingInvestmentMode.BLITZ -> 60
-                TradingInvestmentMode.BINARY -> _terminalState.value.selectedTimeframe.defaultExpirySec
-                TradingInvestmentMode.DIGITAL -> _terminalState.value.selectedTimeframe.defaultExpirySec
-                TradingInvestmentMode.FUTURE -> _terminalState.value.selectedTimeframe.defaultExpirySec
-            }
+            // The selected 1m/5m/15m timeframe is for chart analysis only.
+            // Binary contract expiry is fixed independently at 15 minutes.
+            val executionExpirySeconds = IqOptionProtocolCodec.BINARY_CONTRACT_EXPIRY_SECONDS
 
             appendTerminalLog(
                 TerminalLogLevel.INFO,
