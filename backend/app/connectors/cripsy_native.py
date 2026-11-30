@@ -66,10 +66,25 @@ class CripsyPracticeConnector(BrokerConnector):
         try:
             from cripsy_binary_api import Client
 
-            client = await asyncio.wait_for(
-                asyncio.to_thread(Client.connect_iqoption, self._email, self._password, practice=True),
-                timeout=self._timeout,
+            connect_task = asyncio.create_task(
+                asyncio.to_thread(Client.connect_iqoption, self._email, self._password, practice=True)
             )
+            try:
+                # shield() prevents wait_for from cancelling the asyncio wrapper;
+                # the native blocking call keeps running in its worker thread.
+                client = await asyncio.wait_for(asyncio.shield(connect_task), timeout=self._timeout)
+            except asyncio.TimeoutError as exc:
+                async def close_late_client() -> None:
+                    try:
+                        late_client = await connect_task
+                        await asyncio.to_thread(late_client.close)
+                    except Exception:
+                        pass
+
+                # The native call cannot be force-stopped safely. Close its
+                # Client as soon as it returns so a timeout cannot leak a socket.
+                asyncio.create_task(close_late_client())
+                raise TimeoutError("Cripsy Practice login exceeded the configured timeout.") from exc
             is_connected = await asyncio.to_thread(client.is_connected)
             if not is_connected:
                 raise ConnectionError("Cripsy reports that the IQ Option session is disconnected.")
@@ -116,9 +131,12 @@ class CripsyPracticeConnector(BrokerConnector):
         return self._client
 
     async def get_market_data(self, instrument: str) -> Dict[str, float]:
-        candles = await self.get_candles(instrument, "1m", 2)
-        price = float(candles[-1]["close"])
-        return {"bid": price, "ask": price, "price": price, "timestamp": float(candles[-1]["timestamp"])}
+        # Cripsy exposes ticks, but the published Python surface does not
+        # document a bid/ask quote contract. Do not fabricate a spread by
+        # copying the last candle close into both fields.
+        raise NotImplementedError(
+            "Cripsy Phase A does not expose verified bid/ask market data; use get_candles()."
+        )
 
     async def get_candles(self, instrument: str, timeframe: str, limit: int = 80) -> List[Dict[str, float]]:
         client = self._require_client()
