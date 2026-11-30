@@ -1149,6 +1149,36 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
     val trades = mutableMapOf<String, com.example.data.local.LocalTradeCacheEntity>()
     private val summaries = mutableMapOf<String, com.example.data.local.LocalDailySummaryEntity>()
     private val candles = mutableListOf<com.example.data.local.CachedCandleEntity>()
+    private val terminalLogs = mutableListOf<com.example.data.local.TerminalLogEntity>()
+    private val terminalLogPreferences = mutableMapOf<String, com.example.data.local.TerminalLogPreferencesEntity>()
+
+    override fun observeTerminalLogs(userId: String) =
+        kotlinx.coroutines.flow.flowOf(terminalLogs.filter { it.userId == userId }.sortedByDescending { it.timestampMillis }.take(300))
+
+    override suspend fun insertTerminalLog(entry: com.example.data.local.TerminalLogEntity) {
+        terminalLogs.removeAll { it.id == entry.id }
+        terminalLogs.add(entry)
+    }
+
+    override suspend fun clearTerminalLogs(userId: String) {
+        terminalLogs.removeAll { it.userId == userId }
+    }
+
+    override suspend fun trimTerminalLogs(userId: String) {
+        val retainedIds = terminalLogs.filter { it.userId == userId }
+            .sortedByDescending { it.timestampMillis }.take(1000).map { it.id }.toSet()
+        terminalLogs.removeAll { it.userId == userId && it.id !in retainedIds }
+    }
+
+    override fun observeTerminalLogPreferences(userId: String) =
+        kotlinx.coroutines.flow.flowOf(terminalLogPreferences[userId])
+
+    override suspend fun getTerminalLogPreferences(userId: String) = terminalLogPreferences[userId]
+
+    override suspend fun upsertTerminalLogPreferences(preferences: com.example.data.local.TerminalLogPreferencesEntity) {
+        terminalLogPreferences[preferences.userId] = preferences
+    }
+
 
     override fun observeCandles(instrument: String, timeframe: String) =
         kotlinx.coroutines.flow.flowOf(candles.filter { it.instrument == instrument && it.timeframe == timeframe })
