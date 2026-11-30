@@ -109,6 +109,9 @@ interface LocalOrderLedgerDao {
     @Query("SELECT * FROM local_order_intents WHERE status IN (:statuses) ORDER BY createdAtMillis ASC")
     fun observeOrdersInStates(statuses: List<String>): Flow<List<LocalOrderIntentEntity>>
 
+    @Query("SELECT * FROM local_order_intents WHERE status IN (:statuses) ORDER BY createdAtMillis ASC")
+    suspend fun getOrdersInStates(statuses: List<String>): List<LocalOrderIntentEntity>
+
     @Query("SELECT * FROM local_order_lifecycle_events WHERE localOrderId = :localOrderId ORDER BY occurredAtMillis ASC")
     fun observeLifecycle(localOrderId: String): Flow<List<LocalOrderLifecycleEventEntity>>
 
@@ -153,6 +156,31 @@ interface LocalOrderLedgerDao {
         if (changed != 1) return false
         appendLifecycleEvent(event)
         return true
+    }
+
+    /**
+     * On process restart, any submission that was in-flight cannot be assumed rejected.
+     * Move it to UNKNOWN and append evidence; never resubmit automatically.
+     */
+    @Transaction
+    suspend fun recoverInterruptedSubmissions(recoveredAtMillis: Long): Int {
+        val interrupted = getOrdersInStates(listOf("SUBMISSION_SENT", "SUBMITTED"))
+        var recovered = 0
+        interrupted.forEach { order ->
+            val event = LocalOrderLifecycleEventEntity(
+                eventId = "recovery-${order.localOrderId}-$recoveredAtMillis",
+                localOrderId = order.localOrderId,
+                eventType = "UNKNOWN",
+                fromState = order.status,
+                toState = "UNKNOWN",
+                source = "APP_STARTUP_RECOVERY",
+                evidenceLevel = "LOCAL_OBSERVED",
+                detail = "Process restarted during broker submission; reconciliation required; no retry performed",
+                occurredAtMillis = recoveredAtMillis
+            )
+            if (markUnknownWithEvent(order.localOrderId, recoveredAtMillis, event)) recovered++
+        }
+        return recovered
     }
 
     @Transaction
