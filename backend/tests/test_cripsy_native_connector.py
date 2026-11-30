@@ -63,6 +63,29 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
         self.assertFalse(connector.connected)
         self.assertTrue(self.client.closed)
 
+    def test_balance_snapshot_returns_verified_practice_metadata(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        snapshot = asyncio.run(connector.get_balance_snapshot())
+        self.assertEqual(snapshot, {
+            "connected": True,
+            "account_type": "PRACTICE",
+            "balance": 1234.5,
+            "currency": "USD",
+            "balance_id": 42,
+            "source": "CRIPSY_NATIVE",
+        })
+        asyncio.run(connector.disconnect())
+
+    def test_balance_snapshot_fails_closed_if_session_changes_from_practice(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        self.client.account_type = "Real"
+        with self.assertRaises(PermissionError):
+            asyncio.run(connector.get_balance_snapshot())
+        self.assertFalse(connector.connected)
+        asyncio.run(connector.disconnect())
+
     def test_candles_are_mapped_from_native_epoch_seconds_to_milliseconds(self):
         connector = CripsyPracticeConnector("practice@example.com", "secret")
         asyncio.run(connector.connect())
