@@ -247,8 +247,8 @@ fun TerminalScreen(
             }
         }
 
-        // Cripsy Practice is read-only; Phase B4 adds native market metadata.
-        if (isCripsyReadOnly) {
+        // Cripsy Practice exposes broker market data and guarded manual orders.
+        if (isCripsyConnector) {
             item {
                 Surface(
                     color = tradingColors.warningContainer,
@@ -261,18 +261,18 @@ fun TerminalScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "CRIPSY API • PRACTICE READ-ONLY",
+                            text = "CRIPSY API • PRACTICE MANUAL ORDERS",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = tradingColors.warning
                         )
                         Text(
-                            text = "อ่านยอดคงเหลือ แท่งเทียน Asset Catalog, Market Status, Payout และ Tick Snapshot จาก Broker ได้ โดยยังปิดการส่งคำสั่งซื้อขาย",
+                            text = "เชื่อมต่อบัญชี Practice และส่งคำสั่ง CALL / PUT แบบ Manual ผ่าน Cripsy Native API ได้ โดยตรวจสอบสถานะบัญชีก่อนส่งทุกครั้ง",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "ปุ่ม CALL / PUT และ Auto Trade ถูกปิดไว้จนกว่าจะผ่านการตรวจสอบ Order Lifecycle",
+                            text = "เปิดเฉพาะ Manual Trade • Auto Trade, Digital และ Future ยังปิดไว้ใน Phase C1",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = tradingColors.warning
@@ -282,8 +282,8 @@ fun TerminalScreen(
             }
         }
 
-        // Cripsy Phase B4: native Broker catalog and read-only market snapshot.
-        if (isCripsyReadOnly) {
+        // Cripsy Phase B4/C1: native Broker catalog and Practice market snapshot.
+        if (isCripsyConnector) {
             item {
                 Surface(
                     color = tradingColors.surfaceElevated,
