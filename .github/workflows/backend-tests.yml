@@ -1,4 +1,5 @@
 name: Backend Tests
+# Feature-branch pushes are tested before stacking changes into the mainline PR.
 
 on:
   push:
