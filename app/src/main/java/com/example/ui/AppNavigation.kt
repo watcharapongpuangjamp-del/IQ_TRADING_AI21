@@ -347,6 +347,8 @@ private fun LocalTradingShell(
                                 activeStrategy = activeStrategy,
                                 riskPolicy = riskPolicy,
                                 backendConnected = backendHealth.connected,
+                                backendConnectorName = backendHealth.connectorName,
+                                backendCapabilities = backendHealth.supportedCapabilities,
                                 onSelectInstrument = viewModel::selectInstrument,
                                 onSelectTimeframe = viewModel::selectTimeframe,
                                 onSelectTradingInvestmentMode = viewModel::selectTradingInvestmentMode,
