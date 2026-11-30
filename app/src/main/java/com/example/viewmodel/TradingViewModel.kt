@@ -1946,8 +1946,7 @@ class TradingViewModel(
                 for (meta in targets) {
                     if (orderId != null && meta.localTradeId != orderId && meta.brokerOrderId != orderId) continue
                     val res = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
-                    if (res != null) {
-                        settleIqOptionTrade(meta, res)
+                    if (res != null && settleIqOptionTrade(meta, res)) {
                         settledCount++
                     }
                 }
@@ -2022,8 +2021,8 @@ class TradingViewModel(
         }
     }
 
-    private suspend fun settleIqOptionTrade(meta: PendingIqTradeMeta, settlement: IqOptionSettlement) {
-        if (pendingIqTrades[meta.localTradeId] != meta) return
+    private suspend fun settleIqOptionTrade(meta: PendingIqTradeMeta, settlement: IqOptionSettlement): Boolean {
+        if (pendingIqTrades[meta.localTradeId] != meta) return false
 
         val typeMatches = settlement.brokerOptionTypeId == 1
         val expiryMatches = settlement.brokerExpiryEpochSec == meta.expiresAtSec
@@ -2050,10 +2049,10 @@ class TradingViewModel(
                 )
             }
             _snackbarMessage.value = _terminalState.value.lastOrderFeedback
-            return
+            return false
         }
         // Remove only after verification, and only if this exact pending item is still current.
-        if (!pendingIqTrades.remove(meta.localTradeId, meta)) return
+        if (!pendingIqTrades.remove(meta.localTradeId, meta)) return false
 
         val finalStatus = when {
             settlement.isDraw -> TradeStatus.DRAW
@@ -2103,9 +2102,10 @@ class TradingViewModel(
             title = "IQ OPTION SETTLED • $badge",
             lines = listOf(
                 "${meta.instrument} ${meta.direction.name} #${meta.brokerOrderId}: ${formatPrice(settlement.entryPrice)} -> ${formatPrice(settlement.exitPrice)}",
-                "Practice Balance: $${format2(refreshedBal)}"
+                "Practice Balance: ${format2(refreshedBal)}"
             )
         )
+        return true
     }
 
     fun loadOrderLifecycleEvents(orderId: String) {
