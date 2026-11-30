@@ -310,9 +310,10 @@ object IqOptionProtocolCodec {
             "ยังไม่มี Duration Executor ที่ยืนยันแล้วสำหรับ ${mode.name}"
         }
         require(confidenceScore in 0..100) { "confidenceScore ต้องอยู่ระหว่าง 0-100" }
-        val selected = supported.minByOrNull { kotlin.math.abs(it - preferredDurationSeconds) }
-            ?: throw IllegalStateException("ไม่พบ Duration ที่ Broker รองรับ")
-        return selected
+        require(preferredDurationSeconds in supported) {
+            "Duration ที่ตั้งไว้ ${preferredDurationSeconds}s ยังไม่รองรับสำหรับ ${mode.name}; Broker-verified: ${supported.joinToString()}s"
+        }
+        return preferredDurationSeconds
     }
 
     fun requestedExpirySecondsForMode(
