@@ -1355,6 +1355,14 @@ class TradingViewModel(
                 ?: SUPPORTED_INSTRUMENTS.first()
             val entryPrice = candles.last().close
             val investmentMode = _terminalState.value.tradingInvestmentMode
+            if (isCripsyPractice && investmentMode !in setOf(
+                    TradingInvestmentMode.BLITZ,
+                    TradingInvestmentMode.BINARY
+                )
+            ) {
+                finishPipeline(ExecutionStage.IDLE, "Cripsy Phase C1 รองรับเฉพาะ Classic/Turbo (BLITZ/BINARY); Digital และ Future ยังไม่เปิด")
+                return
+            }
             val executionExpirySeconds = when (investmentMode) {
                 TradingInvestmentMode.BLITZ -> 60
                 TradingInvestmentMode.BINARY -> 360
