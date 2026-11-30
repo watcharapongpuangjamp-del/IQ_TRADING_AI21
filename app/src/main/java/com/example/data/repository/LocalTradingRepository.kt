@@ -6,6 +6,7 @@ import com.example.data.local.LocalRiskPolicyEntity
 import com.example.data.local.LocalStrategyConfigEntity
 import com.example.data.local.LocalTradeCacheEntity
 import com.example.data.local.LocalUserProfileEntity
+import com.example.data.local.PendingIqPracticeOrderEntity
 import com.example.data.local.TradingDao
 import com.example.data.local.TradingDatabase
 import com.example.model.Candle
@@ -211,6 +212,39 @@ class LocalTradingRepository(
             pnl = pnl.coerceIn(-100_000.0, 200_000.0)
         )
     }
+
+    suspend fun savePendingIqPracticeOrder(
+        userId: String,
+        localTradeId: String,
+        brokerOrderId: String,
+        instrument: String,
+        direction: String,
+        amount: Double,
+        entryPrice: Double,
+        expiresAtSec: Long
+    ): Result<Unit> = runLocalWrite {
+        require(userId.isNotBlank() && localTradeId.isNotBlank() && brokerOrderId.isNotBlank())
+        require(amount > 0.0 && entryPrice > 0.0 && expiresAtSec > 0L)
+        tradingDao.upsertPendingIqPracticeOrder(
+            PendingIqPracticeOrderEntity(
+                localTradeId = localTradeId,
+                userId = userId,
+                brokerOrderId = brokerOrderId,
+                instrument = instrument.trim().take(40),
+                direction = if (direction == TradeDirection.PUT.name) "PUT" else "CALL",
+                amount = amount,
+                entryPrice = entryPrice,
+                expiresAtSec = expiresAtSec,
+                createdAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun loadPendingIqPracticeOrders(userId: String): Result<List<PendingIqPracticeOrderEntity>> =
+        runLocalWrite { tradingDao.getPendingIqPracticeOrders(userId) }
+
+    suspend fun removePendingIqPracticeOrder(localTradeId: String): Result<Unit> =
+        runLocalWrite { tradingDao.deletePendingIqPracticeOrder(localTradeId) }
 
     suspend fun upsertDailySummary(summary: DailyPnLSummary): Result<Unit> = runLocalWrite {
         val now = System.currentTimeMillis()
