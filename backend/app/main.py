@@ -1438,6 +1438,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                     # Cripsy ticks are collected in short bounded windows. Each returned
                     # native tick is forwarded unchanged; no candle or payout is fabricated.
                     ticks = await connector.get_ticks(instrument=instrument, seconds=0.5)
+                    sent_any = False
                     for tick in ticks:
                         tick_at = int(tick["at_ms"])
                         tick_key = (tick_at, tick["price"], tick.get("bid"), tick.get("ask"))
@@ -1452,7 +1453,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                         })
                         last_tick_at = tick_at
                         last_tick_key = tick_key
-                    if not ticks:
+                        sent_any = True
+                    if not sent_any:
                         await asyncio.sleep(0.1)
             except WebSocketDisconnect:
                 return
