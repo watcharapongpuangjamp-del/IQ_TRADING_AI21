@@ -2075,9 +2075,11 @@ class TradingViewModel(
 
         // First result request is made just after the broker-calculated expiry.
         // If settlement is not ready yet, retry by the same broker Order ID.
-        repeat(12) { attempt ->
+        // Settlement publication can lag the scheduled expiry. Keep polling
+        // the same broker ID for up to five minutes; never resubmit the order.
+        repeat(60) { attempt ->
             if (!pendingIqTrades.containsKey(meta.localTradeId)) return
-            if (attempt > 0) delay(2_000L)
+            if (attempt > 0) delay(5_000L)
 
             val result = iqOptionClient.queryOptionResult(
                 meta.brokerOrderId,
