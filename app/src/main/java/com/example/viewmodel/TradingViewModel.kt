@@ -839,10 +839,19 @@ class TradingViewModel(
             val entryPrice = candles.last().close
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.ORDER_SUBMISSION) }
-            val settings = integrationSettings.value
-            val useBackendExecution = _backendHealth.value.connected &&
-                _terminalState.value.replayState?.active != true &&
-                backendClient.isValidHttpUrl(settings.backendBaseUrl)
+            // Until the native IQ Option adapter is implemented and verified,
+            // only SIMULATION may execute. PRACTICE must never fall through to
+            // the local simulator or the legacy FastAPI simulator.
+            if (mode != ExecutionMode.SIMULATION) {
+                finishPipeline(
+                    ExecutionStage.IDLE,
+                    "ระงับการส่งคำสั่ง: PRACTICE ยังไม่มี Native Broker Session ที่ยืนยันแล้ว และ REAL ถูกล็อก"
+                )
+                return
+            }
+
+            // Model testing is local-only. Do not route SIMULATION orders to FastAPI.
+            val useBackendExecution = false
 
             if (useBackendExecution) {
                 val backendToken = credentialVault.getBackendToken()
