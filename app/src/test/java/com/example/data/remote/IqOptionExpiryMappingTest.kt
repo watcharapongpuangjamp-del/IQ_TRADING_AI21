@@ -41,18 +41,27 @@ class IqOptionExpiryMappingTest {
     }
 
     @Test
-    fun phaseC1DurationPolicyKeepsAnalysisTimeframeSeparateFromBinaryExpiry() {
-        listOf(60, 300, 900).forEach { analysisPreferredDuration ->
-            assertEquals(
-                900,
+    fun phaseC1DurationPolicyAcceptsOnlyUserSelectedBrokerVerifiedBinaryExpiry() {
+        listOf(60, 120, 180, 300, 600).forEach { requestedDuration ->
+            val error = runCatching {
                 IqOptionProtocolCodec.selectDurationSeconds(
                     mode = TradingInvestmentMode.BINARY,
-                    preferredDurationSeconds = analysisPreferredDuration,
+                    preferredDurationSeconds = requestedDuration,
                     confidenceScore = 74,
                     marketRegime = "TRENDING_DOWN"
                 )
-            )
+            }.exceptionOrNull()
+            assertEquals(true, error is IllegalArgumentException)
         }
+        assertEquals(
+            900,
+            IqOptionProtocolCodec.selectDurationSeconds(
+                mode = TradingInvestmentMode.BINARY,
+                preferredDurationSeconds = 900,
+                confidenceScore = 74,
+                marketRegime = "TRENDING_DOWN"
+            )
+        )
         assertEquals(
             listOf(900),
             IqOptionProtocolCodec.supportedDurationsForMode(TradingInvestmentMode.BINARY)
