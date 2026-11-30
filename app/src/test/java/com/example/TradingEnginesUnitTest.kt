@@ -557,6 +557,18 @@ class TradingEnginesUnitTest {
                 createdAtMillis = baseTime + 3_000L
             ),
             com.example.model.TradeRecord(
+                id = "practice_1",
+                instrument = "EUR/USD (OTC)",
+                timeframe = "1m",
+                mode = "DEMO",
+                amount = 25.0,
+                status = "WON",
+                pnl = 21.25,
+                strategyName = "EMA-RSI Momentum",
+                marketRegime = "SIDEWAYS",
+                createdAtMillis = baseTime + 3_500L
+            ),
+            com.example.model.TradeRecord(
                 id = "live_1",
                 instrument = "BTC/USD",
                 timeframe = "15m",
@@ -589,9 +601,14 @@ class TradingEnginesUnitTest {
         assertEquals(1, liveReport.activeSummary.totalTrades)
         assertEquals(42.5, liveReport.activeSummary.netPnl, 1e-6)
 
+        val practiceReport = com.example.engine.PerformanceAnalyticsEngine.buildReport(trades, "DEMO")
+        assertEquals("DEMO", practiceReport.activeSummary.mode)
+        assertEquals(1, practiceReport.activeSummary.totalTrades)
+        assertEquals(21.25, practiceReport.activeSummary.netPnl, 1e-6)
+
         val allReport = com.example.engine.PerformanceAnalyticsEngine.buildReport(trades, "ALL")
         assertEquals("ALL (LABELED)", allReport.activeSummary.mode)
-        assertEquals(4, allReport.activeSummary.totalTrades)
+        assertEquals(5, allReport.activeSummary.totalTrades)
     }
 
     @Test
