@@ -1432,6 +1432,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
             await websocket.accept()
             last_tick_at = 0
+            last_tick_key = None
             try:
                 while True:
                     # Cripsy ticks are collected in short bounded windows. Each returned
@@ -1439,7 +1440,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                     ticks = await connector.get_ticks(instrument=instrument, seconds=0.5)
                     for tick in ticks:
                         tick_at = int(tick["at_ms"])
-                        if tick_at <= last_tick_at:
+                        tick_key = (tick_at, tick["price"], tick.get("bid"), tick.get("ask"))
+                        if tick_at < last_tick_at or tick_key == last_tick_key:
                             continue
                         await websocket.send_json({
                             "type": "cripsy_tick",
@@ -1449,12 +1451,16 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                             "tick": tick,
                         })
                         last_tick_at = tick_at
+                        last_tick_key = tick_key
                     if not ticks:
                         await asyncio.sleep(0.1)
             except WebSocketDisconnect:
                 return
             except (ConnectionError, PermissionError):
                 await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Practice session unavailable")
+                return
+            except Exception:
+                await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Native market stream failed")
                 return
 
         await websocket.accept()
