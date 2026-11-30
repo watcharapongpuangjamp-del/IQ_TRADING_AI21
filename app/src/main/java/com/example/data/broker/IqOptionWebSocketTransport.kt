@@ -3,8 +3,7 @@ package com.example.data.broker
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeout
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.net.URI
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -175,13 +174,14 @@ class IqOptionWebSocketTransport(
         const val DEFAULT_ENDPOINT = "wss://iqoption.com/echo/websocket"
 
         internal fun isAllowedEndpoint(value: String): Boolean = runCatching {
-            val url = value.toHttpUrl()
-            url.isHttps &&
-                url.host == "iqoption.com" &&
-                url.encodedPath == "/echo/websocket" &&
-                url.username.isEmpty() &&
-                url.password.isEmpty() &&
-                url.query == null
+            val uri = URI(value)
+            uri.scheme.equals("wss", ignoreCase = true) &&
+                uri.host.equals("iqoption.com", ignoreCase = true) &&
+                (uri.port == -1 || uri.port == 443) &&
+                uri.rawPath == "/echo/websocket" &&
+                uri.rawUserInfo == null &&
+                uri.rawQuery == null &&
+                uri.rawFragment == null
         }.getOrDefault(false)
         const val DEFAULT_OPEN_TIMEOUT_MILLIS = 15_000L
         const val DEFAULT_INBOUND_CAPACITY = 256
