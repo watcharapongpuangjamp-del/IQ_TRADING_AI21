@@ -52,6 +52,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.local.TradingDatabase
+import com.example.data.broker.IqOptionPracticeReadOnlyGateway
 import com.example.data.remote.BackendConnectorClient
 import com.example.data.remote.TelegramNotifier
 import com.example.data.repository.LocalTradingRepository
@@ -142,6 +143,7 @@ private fun LocalTradingShell(
                     credentialVault = SecureCredentialVault(app),
                     telegramNotifier = TelegramNotifier(),
                     backendClient = BackendConnectorClient(),
+                    practiceGateway = IqOptionPracticeReadOnlyGateway(),
                     notificationHelper = TradingNotificationHelper(app),
                     currentUserId = currentUserId,
                     userDisplayName = displayName,
