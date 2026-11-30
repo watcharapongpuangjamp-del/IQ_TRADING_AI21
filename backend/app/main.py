@@ -1418,6 +1418,45 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
+        if isinstance(connector, CripsyPracticeConnector):
+            try:
+                await connector.get_balance_snapshot()
+                assets = await connector.get_assets()
+                selected = next((item for item in assets if item["symbol"] == instrument), None)
+                if selected is None or selected["status"] != "Open":
+                    await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                    return
+            except Exception:
+                await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
+                return
+
+            await websocket.accept()
+            last_tick_at = 0
+            try:
+                while True:
+                    # Cripsy ticks are collected in short bounded windows. Each returned
+                    # native tick is forwarded unchanged; no candle or payout is fabricated.
+                    ticks = await connector.get_ticks(instrument=instrument, seconds=0.5)
+                    for tick in ticks:
+                        tick_at = int(tick["at_ms"])
+                        if tick_at <= last_tick_at:
+                            continue
+                        await websocket.send_json({
+                            "type": "cripsy_tick",
+                            "source": "CRIPSY_NATIVE",
+                            "account_type": "PRACTICE",
+                            "instrument": instrument,
+                            "tick": tick,
+                        })
+                        last_tick_at = tick_at
+                    if not ticks:
+                        await asyncio.sleep(0.1)
+            except WebSocketDisconnect:
+                return
+            except (ConnectionError, PermissionError):
+                await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Practice session unavailable")
+                return
+
         await websocket.accept()
         try:
             while True:
