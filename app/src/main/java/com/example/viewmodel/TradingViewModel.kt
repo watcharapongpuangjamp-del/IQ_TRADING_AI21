@@ -2055,12 +2055,21 @@ class TradingViewModel(
         // Remove only after verification, and only if this exact pending item is still current.
         if (!pendingIqTrades.remove(meta.localTradeId, meta)) return
 
-        val finalStatus = if (settlement.won) TradeStatus.WON else TradeStatus.LOST
+        val finalStatus = when {
+            settlement.isDraw -> TradeStatus.DRAW
+            settlement.won -> TradeStatus.WON
+            else -> TradeStatus.LOST
+        }
         localRepository.settleTrade(meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl)
 
         val refreshedBal = iqOptionClient.refreshPracticeBalance().getOrNull()?.amount
             ?: (currentBalance() + settlement.pnl).coerceAtLeast(0.0)
-        updateProfileAndDailySummary(pnl = settlement.pnl, won = settlement.won, overrideBalance = refreshedBal)
+        updateProfileAndDailySummary(
+            pnl = settlement.pnl,
+            won = settlement.won && !settlement.isDraw,
+            isDraw = settlement.isDraw,
+            overrideBalance = refreshedBal
+        )
 
         _livePracticeSession.update {
             it?.copy(
@@ -2068,7 +2077,7 @@ class TradingViewModel(
                 statusDetail = "IQ Option Practice อัปเดตยอดคงเหลือ $${format2(refreshedBal)}"
             )
         }
-        if (!settlement.won) {
+        if (!settlement.won && !settlement.isDraw) {
             _terminalState.update { it.copy(lastLossTimestampMillis = System.currentTimeMillis()) }
         }
         _terminalState.update {
@@ -2076,15 +2085,19 @@ class TradingViewModel(
                 unresolvedOrdersCount = pendingIqTrades.size,
                 lastOrderLifecycleState = OrderLifecycleState.SETTLED,
                 executionStage = ExecutionStage.IDLE,
-                lastOrderFeedback = if (settlement.won) {
-                    "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} ชนะ +$${format2(settlement.pnl)}"
-                } else {
-                    "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} ขาดทุน -$${format2(meta.amount)}"
+                lastOrderFeedback = when {
+                    settlement.isDraw -> "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} เสมอ (DRAW)"
+                    settlement.won -> "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} ชนะ +${format2(settlement.pnl)}"
+                    else -> "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} ขาดทุน -${format2(meta.amount)}"
                 }
             )
         }
         _snackbarMessage.value = _terminalState.value.lastOrderFeedback
-        val badge = if (settlement.won) "WON (+$${format2(settlement.pnl)})" else "LOST (-$${format2(meta.amount)})"
+        val badge = when {
+            settlement.isDraw -> "DRAW"
+            settlement.won -> "WON (+${format2(settlement.pnl)})"
+            else -> "LOST (-${format2(meta.amount)})"
+        }
         dispatchAlerts(
             isTradeResult = true,
             title = "IQ OPTION SETTLED • $badge",
@@ -3263,6 +3276,7 @@ class TradingViewModel(
     private suspend fun updateProfileAndDailySummary(
         pnl: Double,
         won: Boolean,
+        isDraw: Boolean = false,
         overrideBalance: Double? = null
     ) {
         val updatedBal = (overrideBalance ?: (currentBalance() + pnl)).coerceAtLeast(0.0)
@@ -3282,10 +3296,14 @@ class TradingViewModel(
             userId = currentUserId,
             dateKey = dateKey,
             totalTrades = (existing?.totalTrades ?: 0) + 1,
-            wins = (existing?.wins ?: 0) + if (won) 1 else 0,
-            losses = (existing?.losses ?: 0) + if (won) 0 else 1,
+            wins = (existing?.wins ?: 0) + if (won && !isDraw) 1 else 0,
+            losses = (existing?.losses ?: 0) + if (!won && !isDraw) 1 else 0,
             netPnl = newNetPnl,
-            consecutiveLosses = if (won) 0 else (existing?.consecutiveLosses ?: 0) + 1,
+            consecutiveLosses = when {
+                won -> 0
+                isDraw -> existing?.consecutiveLosses ?: 0
+                else -> (existing?.consecutiveLosses ?: 0) + 1
+            },
             peakDrawdown = maxOf(existing?.peakDrawdown ?: 0.0, currentDrawdown)
         )
         localRepository.upsertDailySummary(summary)
