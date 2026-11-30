@@ -1324,9 +1324,21 @@ class IqOptionDirectClient(
             val key = target.activeId to target.optionTypeId
             if (!triedKeys.add(key)) continue
 
-            val effectiveExpirySec = if (target.optionTypeId == 1) max(requestedExpirySeconds, 360) else min(requestedExpirySeconds, 300)
+            // Phase C1 is strictly Classic Binary. Fail closed if the live
+            // initialization catalog resolves any non-Binary contract.
+            if (target.optionTypeId != 1) {
+                throw IllegalStateException(
+                    "Broker catalog returned option_type_id=${target.optionTypeId}; Phase C1 permits Binary only (1)"
+                )
+            }
+            val effectiveExpirySec = requestedExpirySeconds
             val nowSec = serverNowEpochSec()
             val (expiredSec, optionTypeId) = IqOptionProtocolCodec.computeExpirationTimestamp(nowSec, effectiveExpirySec)
+            if (optionTypeId != 1) {
+                throw IllegalStateException(
+                    "Calculated option_type_id=$optionTypeId is not Classic Binary; order blocked"
+                )
+            }
             val body = IqOptionProtocolCodec.buildOpenOptionBody(
                 practiceBalanceId = balId,
                 activeId = target.activeId,
