@@ -589,6 +589,35 @@ class TradingViewModel(
                 _backendHealth.value = health
                 if (health.connected) {
                     transport = StreamTransportMode.FASTAPI_REST
+                    if (health.connectorName.contains("cripsy", ignoreCase = true) &&
+                        "REAL_TIME_BALANCE" in health.supportedCapabilities
+                    ) {
+                        backendClient.fetchPracticeBalance(settings.backendBaseUrl, token)
+                            .onSuccess { snapshot ->
+                                if (snapshot.connected && snapshot.account_type.equals("PRACTICE", ignoreCase = true)) {
+                                    val currentSession = _livePracticeSession.value ?: practiceSession.value
+                                    _livePracticeSession.value = currentSession.copy(
+                                        isAuthenticated = true,
+                                        connected = true,
+                                        accountType = "PRACTICE",
+                                        connectorName = health.connectorName,
+                                        practiceBalance = snapshot.balance,
+                                        practiceBalanceId = snapshot.balance_id,
+                                        currency = snapshot.currency,
+                                        isRealBrokerSession = true,
+                                        statusDetail = "Cripsy Practice เชื่อมต่อแล้ว • Balance ID #${snapshot.balance_id}"
+                                    )
+                                }
+                            }
+                            .onFailure { error ->
+                                _livePracticeSession.update { session ->
+                                    session?.copy(
+                                        connected = false,
+                                        statusDetail = "อ่านยอด Practice จาก Cripsy ไม่สำเร็จ: ${error.localizedMessage ?: "unknown error"}"
+                                    )
+                                }
+                            }
+                    }
                     backendClient.fetchCandleHistory(settings.backendBaseUrl, token, instrument, tf.code, 120)
                         .getOrNull()?.takeIf { it.size >= 25 }?.let { candles = it }
                     remoteIntel = backendClient.fetchMarketIntelligence(settings.backendBaseUrl, token, instrument).getOrNull()

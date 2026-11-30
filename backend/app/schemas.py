@@ -31,6 +31,15 @@ class HealthResponse(BaseModel):
     execution_mode: ExecutionMode = ExecutionMode.SIMULATION
 
 
+class PracticeBalanceResponse(BaseModel):
+    connected: bool
+    account_type: str
+    balance: float = Field(..., ge=0)
+    currency: str = Field(..., min_length=1, max_length=8)
+    balance_id: int = Field(..., gt=0)
+    source: str
+
+
 class CandleSchema(BaseModel):
     timestamp: int = Field(..., gt=0)
     open: float = Field(..., gt=0)
