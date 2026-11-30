@@ -84,6 +84,11 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
             asyncio.run(connector.get_candles("EURUSD", "1m", 25))
         asyncio.run(connector.disconnect())
 
+    def test_bid_ask_market_data_is_not_fabricated_from_candle_close(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        with self.assertRaises(NotImplementedError):
+            asyncio.run(connector.get_market_data("EURUSD"))
+
     def test_order_submission_is_disabled_in_phase_a(self):
         connector = CripsyPracticeConnector("practice@example.com", "secret")
         with self.assertRaises(PermissionError):
