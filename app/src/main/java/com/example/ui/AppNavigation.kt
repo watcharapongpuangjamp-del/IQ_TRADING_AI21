@@ -52,6 +52,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.local.TerminalLogLevel
 import com.example.data.local.TradingDatabase
 import com.example.data.remote.BackendConnectorClient
 import com.example.data.remote.TelegramNotifier
@@ -196,6 +197,8 @@ private fun LocalTradingShell(
     val navController = rememberNavController()
 
     val terminalState by viewModel.terminalState.collectAsStateWithLifecycle()
+    val terminalLogs by viewModel.terminalLogs.collectAsStateWithLifecycle()
+    val terminalLogPreferences by viewModel.terminalLogPreferences.collectAsStateWithLifecycle()
     val databaseStats by viewModel.databaseStats.collectAsStateWithLifecycle()
     val profileState by viewModel.profileState.collectAsStateWithLifecycle()
     val strategiesState by viewModel.strategiesState.collectAsStateWithLifecycle()
@@ -361,7 +364,13 @@ private fun LocalTradingShell(
                                 onReconcileOrders = { viewModel.reconcileBackendOrders() },
                                 selectableMlModels = selectableMlModels,
                                 selectedMlModelId = selectedMlModelId,
-                                onSelectMlModel = viewModel::selectActiveMlModel
+                                onSelectMlModel = viewModel::selectActiveMlModel,
+                                terminalLogs = terminalLogs,
+                                terminalLogMinimumLevel = TerminalLogLevel.safeValueOf(terminalLogPreferences?.minimumLevel),
+                                terminalLogNotificationsEnabled = terminalLogPreferences?.notificationsEnabled ?: true,
+                                onTerminalLogMinimumLevelChange = viewModel::setTerminalLogMinimumLevel,
+                                onTerminalLogNotificationsChange = viewModel::setTerminalLogNotificationsEnabled,
+                                onClearTerminalLogs = viewModel::clearTerminalLogs
                             )
                         }
                         composable(NavRoutes.STRATEGY) {

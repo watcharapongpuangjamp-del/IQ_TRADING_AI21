@@ -14,8 +14,57 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.flow.first
 
 class TradingEnginesUnitTest {
+
+    @Test
+    fun terminalLogDao_keepsUsersIsolated_andTrimsOldRecords() {
+        kotlinx.coroutines.runBlocking {
+            val dao = InMemoryTradingDao()
+            repeat(1005) { index ->
+                dao.insertTerminalLog(
+                    com.example.data.local.TerminalLogEntity(
+                        id = "log-$index",
+                        userId = "user-a",
+                        level = "INFO",
+                        category = "TEST",
+                        message = "event-$index",
+                        details = null,
+                        timestampMillis = index.toLong()
+                    )
+                )
+            }
+            dao.insertTerminalLog(
+                com.example.data.local.TerminalLogEntity(
+                    id = "other-user",
+                    userId = "user-b",
+                    level = "ERROR",
+                    category = "TEST",
+                    message = "isolated",
+                    details = null,
+                    timestampMillis = 2000L
+                )
+            )
+            dao.trimTerminalLogs("user-a")
+            val retained = dao.observeTerminalLogs("user-a").first()
+            assertEquals(1000, retained.size)
+            assertEquals("log-1004", retained.first().id)
+            assertFalse(retained.any { it.id == "log-0" })
+            assertEquals(1, dao.observeTerminalLogs("user-b").first().size)
+
+            val preferences = com.example.data.local.TerminalLogPreferencesEntity(
+                userId = "user-a",
+                minimumLevel = "ERROR",
+                notificationsEnabled = false,
+                updatedAtMillis = 3000L
+            )
+            dao.upsertTerminalLogPreferences(preferences)
+            assertEquals(preferences, dao.getTerminalLogPreferences("user-a"))
+            dao.clearTerminalLogs("user-a")
+            assertTrue(dao.observeTerminalLogs("user-a").first().isEmpty())
+        }
+    }
 
     @Test
     fun technicalAnalysis_and_signalEngine_computeValidBounds() {
@@ -1149,6 +1198,36 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
     val trades = mutableMapOf<String, com.example.data.local.LocalTradeCacheEntity>()
     private val summaries = mutableMapOf<String, com.example.data.local.LocalDailySummaryEntity>()
     private val candles = mutableListOf<com.example.data.local.CachedCandleEntity>()
+    private val terminalLogs = mutableListOf<com.example.data.local.TerminalLogEntity>()
+    private val terminalLogPreferences = mutableMapOf<String, com.example.data.local.TerminalLogPreferencesEntity>()
+
+    override fun observeTerminalLogs(userId: String) =
+        kotlinx.coroutines.flow.flowOf(terminalLogs.filter { it.userId == userId }.sortedByDescending { it.timestampMillis }.take(1000))
+
+    override suspend fun insertTerminalLog(entry: com.example.data.local.TerminalLogEntity) {
+        terminalLogs.removeAll { it.id == entry.id }
+        terminalLogs.add(entry)
+    }
+
+    override suspend fun clearTerminalLogs(userId: String) {
+        terminalLogs.removeAll { it.userId == userId }
+    }
+
+    override suspend fun trimTerminalLogs(userId: String) {
+        val retainedIds = terminalLogs.filter { it.userId == userId }
+            .sortedByDescending { it.timestampMillis }.take(1000).map { it.id }.toSet()
+        terminalLogs.removeAll { it.userId == userId && it.id !in retainedIds }
+    }
+
+    override fun observeTerminalLogPreferences(userId: String) =
+        kotlinx.coroutines.flow.flowOf(terminalLogPreferences[userId])
+
+    override suspend fun getTerminalLogPreferences(userId: String) = terminalLogPreferences[userId]
+
+    override suspend fun upsertTerminalLogPreferences(preferences: com.example.data.local.TerminalLogPreferencesEntity) {
+        terminalLogPreferences[preferences.userId] = preferences
+    }
+
 
     override fun observeCandles(instrument: String, timeframe: String) =
         kotlinx.coroutines.flow.flowOf(candles.filter { it.instrument == instrument && it.timeframe == timeframe })

@@ -54,6 +54,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.local.TerminalLogEntry
+import com.example.data.local.TerminalLogLevel
 import com.example.engine.LocalMlModelEngine
 import com.example.model.DriftStatus
 import com.example.model.ExecutionMode
@@ -71,6 +73,7 @@ import com.example.model.UserProfile
 import com.example.ui.components.CandlestickChartPanel
 import com.example.ui.components.MultiTimeframeIntelligenceCard
 import com.example.ui.components.SimulatorReplayBarCard
+import com.example.ui.components.TerminalLogPanel
 import com.example.ui.theme.LocalTradingColors
 import com.example.viewmodel.TerminalUiState
 
@@ -96,6 +99,12 @@ fun TerminalScreen(
     selectableMlModels: List<SelectableMlModel> = LocalMlModelEngine.BUILTIN_MODELS,
     selectedMlModelId: String = LocalMlModelEngine.MODEL_XGB_ENSEMBLE,
     onSelectMlModel: (String) -> Unit = {},
+    terminalLogs: List<TerminalLogEntry> = emptyList(),
+    terminalLogMinimumLevel: TerminalLogLevel = TerminalLogLevel.INFO,
+    terminalLogNotificationsEnabled: Boolean = true,
+    onTerminalLogMinimumLevelChange: (TerminalLogLevel) -> Unit = {},
+    onTerminalLogNotificationsChange: (Boolean) -> Unit = {},
+    onClearTerminalLogs: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
@@ -237,6 +246,18 @@ fun TerminalScreen(
                     }
                 }
             }
+        }
+
+        item {
+            TerminalLogPanel(
+                logs = terminalLogs,
+                minimumLevel = terminalLogMinimumLevel,
+                notificationsEnabled = terminalLogNotificationsEnabled,
+                onMinimumLevelChange = onTerminalLogMinimumLevelChange,
+                onNotificationsChange = onTerminalLogNotificationsChange,
+                onClear = onClearTerminalLogs,
+                modifier = Modifier.testTag("terminal_log_panel")
+            )
         }
 
         // 1a. Unresolved Order Reconciliation Guard Banner
