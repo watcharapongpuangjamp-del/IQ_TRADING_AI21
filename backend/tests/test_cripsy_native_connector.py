@@ -214,8 +214,10 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
         connector = CripsyPracticeConnector("practice@example.com", "secret")
         asyncio.run(connector.connect())
         self.client.asset_status = lambda symbol: "Closed"
-        with self.assertRaises(PermissionError):
+        with self.assertRaisesRegex(PermissionError, "market status is Closed"):
             asyncio.run(connector.submit_order("EURUSD-OTC", "1m", "CALL", 1.0, 60))
+        # Re-open the live market status to isolate the invalid-expiry check.
+        self.client.asset_status = lambda symbol: "Open"
         with self.assertRaises(ValueError):
             asyncio.run(connector.submit_order("EURUSD-OTC", "1m", "PUT", 1.0, 75))
         asyncio.run(connector.disconnect())
