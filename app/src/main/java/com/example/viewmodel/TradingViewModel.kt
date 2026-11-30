@@ -108,6 +108,7 @@ data class TerminalUiState(
     val accountMode: String = "SIMULATION",
     val accountDisplayLabel: String = "Simulation",
     val brokerBalance: Double? = null,
+    val brokerCurrencyCode: String? = null,
     val connectionState: String = "INTERNAL",
     val sessionVerified: Boolean = false,
     val operationMode: String = "MANUAL",
@@ -1750,6 +1751,7 @@ class TradingViewModel(
                 sessionVerified = false,
                 accountMode = "UNVERIFIED",
                 brokerBalance = null,
+                brokerCurrencyCode = null,
                 realAccountLocked = true
             )
         }
@@ -1783,6 +1785,7 @@ class TradingViewModel(
                             accountMode = "PRACTICE",
                             accountDisplayLabel = "IQ Option PRACTICE (Read Only)",
                             brokerBalance = displayBalance,
+                            brokerCurrencyCode = session.currencyCode,
                             realAccountLocked = true
                         )
                     }
@@ -1808,6 +1811,7 @@ class TradingViewModel(
                             sessionVerified = false,
                             accountMode = "UNVERIFIED",
                             brokerBalance = null,
+                            brokerCurrencyCode = null,
                             realAccountLocked = true
                         )
                     }
@@ -1870,6 +1874,7 @@ class TradingViewModel(
                     accountMode = "DISCONNECTED",
                     accountDisplayLabel = "Disconnected",
                     brokerBalance = null,
+                    brokerCurrencyCode = null,
                     connectionState = "DISCONNECTED",
                     sessionVerified = false,
                     assetCatalog = emptyList(),
