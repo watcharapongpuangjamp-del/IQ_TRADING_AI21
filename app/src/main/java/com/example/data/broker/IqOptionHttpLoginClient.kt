@@ -101,8 +101,8 @@ class IqOptionHttpLoginClient(
 
         internal fun extractSecureSsid(
             setCookieHeaders: List<String>,
-            authUrl: HttpUrl = HttpUrl.get(LOGIN_URL),
-            websocketUrl: HttpUrl = HttpUrl.get(WEBSOCKET_ORIGIN)
+            authUrl: HttpUrl = LOGIN_URL.toHttpUrl(),
+            websocketUrl: HttpUrl = WEBSOCKET_ORIGIN.toHttpUrl()
         ): String? = setCookieHeaders.asSequence()
             .mapNotNull { Cookie.parse(authUrl, it) }
             .firstOrNull { cookie ->
