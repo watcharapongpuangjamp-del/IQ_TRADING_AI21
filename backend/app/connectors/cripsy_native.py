@@ -306,6 +306,8 @@ class CripsyPracticeConnector(BrokerConnector):
             raise ValueError("Classic Cripsy expiry must be a whole number of minutes between 1 and 60.")
 
         snapshot = await self.get_balance_snapshot()
+        if float(amount) > float(snapshot["balance"]):
+            raise ValueError("Order amount exceeds the verified available Practice balance.")
         client = self._require_client()
         assets = await self.get_assets()
         asset = next((item for item in assets if item["symbol"] == instrument), None)
@@ -324,6 +326,8 @@ class CripsyPracticeConnector(BrokerConnector):
         snapshot = await self.get_balance_snapshot()
         if snapshot["account_type"] != "PRACTICE":
             raise PermissionError("Active account is not confirmed as Practice; order blocked.")
+        if float(amount) > float(snapshot["balance"]):
+            raise ValueError("Order amount exceeds the latest verified available Practice balance.")
 
         try:
             broker_order_id = await asyncio.to_thread(
