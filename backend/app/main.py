@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.connectors.http_broker import HttpBrokerConnector
+from app.connectors.cripsy_native import CripsyPracticeConnector
 from app.connectors.iqoption_broker import (
     IQOptionAuthError,
     IQOptionBrokerConnector,
@@ -114,6 +115,12 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             balance_mode="PRACTICE",
             initial_balance=0.0,
         )
+    elif adapter_type == "cripsy":
+        connector = CripsyPracticeConnector(
+            email=settings.iqoption_email,
+            password=settings.iqoption_password,
+            timeout_seconds=settings.broker_timeout_seconds,
+        )
     else:
         connector = SimulationConnector(initial_balance=10000.0)
     strategy_engine = StrategySelectionEngine()
@@ -128,7 +135,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         ensure_schema_migrations(engine)
-        if settings.broker_adapter.strip().lower() in ("http", "iqoption"):
+        if settings.broker_adapter.strip().lower() in ("http", "iqoption", "cripsy"):
             try:
                 await connector.connect()
             except Exception:
@@ -139,7 +146,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         finally:
             db.close()
         yield
-        if settings.broker_adapter.strip().lower() in ("http", "iqoption"):
+        if settings.broker_adapter.strip().lower() in ("http", "iqoption", "cripsy"):
             try:
                 await connector.disconnect()
             except Exception:
@@ -158,8 +165,12 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     application.state.replay_engine = replay_engine
     application.state.ml_inference = ml_inference
     application.state.execution_engine = execution_engine
-    application.state.practice_authenticated = isinstance(connector, IQOptionBrokerConnector) and connector.connected
-    application.state.practice_email_masked = connector.email_masked if isinstance(connector, IQOptionBrokerConnector) else "practice@local"
+    application.state.practice_authenticated = (
+        isinstance(connector, (IQOptionBrokerConnector, CripsyPracticeConnector)) and connector.connected
+    )
+    application.state.practice_email_masked = (
+        connector.email_masked if isinstance(connector, IQOptionBrokerConnector) else "practice@local"
+    )
     if custom_settings is not None:
         application.dependency_overrides[get_settings] = lambda: custom_settings
 
