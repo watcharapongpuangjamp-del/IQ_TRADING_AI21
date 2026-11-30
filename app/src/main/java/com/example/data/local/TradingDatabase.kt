@@ -151,7 +151,7 @@ data class LocalDailySummaryEntity(
 @Dao
 interface TradingDao {
     // --- Terminal diagnostics ---
-    @Query("SELECT * FROM terminal_logs WHERE userId = :userId ORDER BY timestampMillis DESC LIMIT 300")
+    @Query("SELECT * FROM terminal_logs WHERE userId = :userId ORDER BY timestampMillis DESC LIMIT 1000")
     fun observeTerminalLogs(userId: String): Flow<List<TerminalLogEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
