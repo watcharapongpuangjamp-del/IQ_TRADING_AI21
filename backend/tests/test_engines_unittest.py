@@ -858,7 +858,8 @@ class TestPurePythonEngines(unittest.TestCase):
 
         exp2, otype2 = compute_iq_expiration_timestamp(1_700_000_010, 600)  # 10m -> Binary (type 1)
         self.assertEqual(otype2, 1)
-        self.assertGreater(exp2, 1_700_000_010)
+        self.assertEqual(exp2 % 900, 0)
+        self.assertGreaterEqual(exp2 - 1_700_000_010, 300)
 
         with self.assertRaises(IQOptionAuthError):
             extract_practice_balance([{"id": 1001, "type": 1, "amount": 500.0, "currency": "USD"}])

@@ -222,19 +222,25 @@ class _StdlibTlsWebSocket:
 
 def compute_iq_expiration_timestamp(now_epoch_sec: int, expiry_seconds: int) -> Tuple[int, int]:
     """
-    Computes IQ Option's minute-aligned `expired` Unix timestamp and `option_type_id`.
-    - `option_type_id == 3` for Turbo options (<= 300s)
-    - `option_type_id == 1` for Binary options (> 300s)
-    If less than 30 seconds remain in the current minute, advances to the following minute
-    matching IQ Option's purchase cutoff rule.
+    Computes IQ Option's aligned `expired` Unix timestamp and `option_type_id`.
+    - `option_type_id == 3` for Turbo options (<= 300s): minute-aligned with 30s cutoff.
+    - `option_type_id == 1` for Binary options (> 300s): 15-minute (900s) slot-aligned.
     """
     minutes = max(1, (int(expiry_seconds) + 59) // 60)
     option_type_id = 3 if minutes <= 5 else 1
-    current_minute = now_epoch_sec - (now_epoch_sec % 60)
-    seconds_left = 60 - (now_epoch_sec % 60)
-    base_minute = current_minute + (120 if seconds_left < 30 else 60)
-    expired = base_minute + (minutes - 1) * 60
-    return expired, option_type_id
+    if option_type_id == 3:
+        current_minute = now_epoch_sec - (now_epoch_sec % 60)
+        seconds_left = 60 - (now_epoch_sec % 60)
+        base_minute = current_minute + (120 if seconds_left < 30 else 60)
+        expired = base_minute + (minutes - 1) * 60
+        return expired, option_type_id
+
+    slot_step = 900
+    binary_expired = ((now_epoch_sec // slot_step) + 1) * slot_step
+    min_lead_sec = max(300, minutes * 60 - 120)
+    while (binary_expired - now_epoch_sec) < min_lead_sec:
+        binary_expired += slot_step
+    return binary_expired, option_type_id
 
 
 def extract_practice_balance(balances: List[Dict[str, Any]]) -> Tuple[int, float, str]:
@@ -724,7 +730,7 @@ class IQOptionBrokerConnector(BrokerConnector):
             return self._init_snapshot
         for ver in ("3.0", "1.0"):
             try:
-                resp = await self._send_message("get-initialization-data", {}, version=ver, timeout=min(self._timeout_seconds, 5.0))
+                resp = await self._send_message("get-initialization-data", {}, version=ver, timeout=max(self._timeout_seconds, 12.0))
                 msg = resp.get("msg")
                 if isinstance(msg, dict) and (msg.get("turbo") or msg.get("binary")):
                     candidates = self._parse_init_candidates(msg, self._server_now_sec())

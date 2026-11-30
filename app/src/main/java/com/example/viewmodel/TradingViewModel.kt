@@ -411,8 +411,15 @@ class TradingViewModel(
                 selectedInstrument = symbol,
                 candles = emptyList(),
                 replayState = null,
-                executionStage = ExecutionStage.IDLE
+                executionStage = ExecutionStage.IDLE,
+                lastOrderFeedback = null
             )
+        }
+        viewModelScope.launch {
+            val current = activeStrategy()
+            if (current.instrument != symbol) {
+                localRepository.saveStrategy(current.copy(instrument = symbol))
+            }
         }
         startMarketStream()
     }
@@ -423,8 +430,20 @@ class TradingViewModel(
                 selectedTimeframe = timeframe,
                 candles = emptyList(),
                 replayState = null,
-                executionStage = ExecutionStage.IDLE
+                executionStage = ExecutionStage.IDLE,
+                lastOrderFeedback = null
             )
+        }
+        viewModelScope.launch {
+            val current = activeStrategy()
+            if (current.timeframe != timeframe.code || current.expirySeconds != timeframe.defaultExpirySec) {
+                localRepository.saveStrategy(
+                    current.copy(
+                        timeframe = timeframe.code,
+                        expirySeconds = timeframe.defaultExpirySec
+                    )
+                )
+            }
         }
         startMarketStream()
     }
@@ -439,6 +458,38 @@ class TradingViewModel(
             val settings = integrationSettings.value
             val token = credentialVault.getBackendToken()
             val currentSession = practiceSession.value
+
+            if (currentSession.connectionMode == PracticeConnectionMode.IQ_OPTION_DIRECT &&
+                currentSession.isAuthenticated
+            ) {
+                if (!iqOptionClient.isConnected) {
+                    val reconn = iqOptionClient.reconnectWithSavedCredentials(
+                        savedSsid = credentialVault.getIqOptionSsid(),
+                        email = currentSession.email,
+                        savedPassword = credentialVault.getPracticePassword()
+                    )
+                    if (reconn is IqOptionAuthOutcome.Success) {
+                        localRepository.updateUserBalanceAndMode(
+                            userId = currentUserId,
+                            newBalance = reconn.balanceInfo.amount,
+                            mode = ExecutionMode.SIMULATION,
+                            markSavedTimestamp = true
+                        )
+                        _livePracticeSession.update { s ->
+                            (s ?: currentSession).copy(
+                                connected = true,
+                                practiceBalance = reconn.balanceInfo.amount,
+                                practiceBalanceId = reconn.balanceInfo.balanceId,
+                                currency = reconn.balanceInfo.currency,
+                                latencyMs = reconn.latencyMs,
+                                sessionId = reconn.sessionId,
+                                isRealBrokerSession = true,
+                                statusDetail = "เชื่อมต่อ IQ Option Practice สำเร็จ (#${reconn.balanceInfo.balanceId})"
+                            )
+                        }
+                    }
+                }
+            }
 
             if (currentSession.connectionMode == PracticeConnectionMode.IQ_OPTION_DIRECT &&
                 currentSession.isAuthenticated &&
@@ -762,7 +813,7 @@ class TradingViewModel(
             !term.isOrderInFlight &&
             latestSignal != null &&
             latestSignal.direction != TradeDirection.NO_TRADE &&
-            latestSignal.confidenceScore >= activeStrategy().minConfidence &&
+            latestSignal.confidenceScore >= effectiveActiveStrategy().minConfidence &&
             (latestCandleTs > lastAutoTradeCandleTs || autoCycleCounter % 5 == 0)
         ) {
             lastAutoTradeCandleTs = latestCandleTs
@@ -785,7 +836,7 @@ class TradingViewModel(
         transport: StreamTransportMode,
         remoteIntel: MarketIntelligenceResponseDto?
     ) {
-        val strategy = activeStrategy()
+        val strategy = effectiveActiveStrategy()
         val localSnapshot = TechnicalAnalysisEngine.analyze(candles, strategy)
         val remoteSnap = remoteIntel?.signal?.technical_snapshot
         val snapshot = if (remoteSnap != null) {
@@ -1008,7 +1059,7 @@ class TradingViewModel(
                 return
             }
 
-            val strategy = activeStrategy()
+            val strategy = effectiveActiveStrategy()
             _terminalState.update { it.copy(executionStage = ExecutionStage.MARKET_ANALYSIS) }
             val snapshot = TechnicalAnalysisEngine.analyze(candles, strategy)
 
@@ -1071,8 +1122,73 @@ class TradingViewModel(
                     return
                 }
                 if (!iqOptionClient.isConnected || iqOptionClient.practiceBalanceId == null) {
-                    finishPipeline(ExecutionStage.IDLE, "กรุณาเชื่อมต่อบัญชี IQ Option Practice ก่อนส่งคำสั่ง")
-                    return
+                    val savedSsid = credentialVault.getIqOptionSsid()
+                    val savedPass = credentialVault.getPracticePassword()
+                    val reconn = iqOptionClient.reconnectWithSavedCredentials(
+                        savedSsid = savedSsid,
+                        email = sessionNow.email,
+                        savedPassword = savedPass
+                    )
+                    when (reconn) {
+                        is IqOptionAuthOutcome.Success -> {
+                            val statusMsg = "เชื่อมต่อ IQ Option Practice จริงแล้ว (Balance ID #${reconn.balanceInfo.balanceId})"
+                            credentialVault.savePracticeSession(
+                                authenticated = true,
+                                email = sessionNow.email,
+                                password = savedPass,
+                                displayName = sessionNow.displayName,
+                                connectionMode = PracticeConnectionMode.IQ_OPTION_DIRECT,
+                                rememberSession = sessionNow.rememberSession,
+                                connectorName = "IQ Option Practice (Real)",
+                                sessionId = reconn.sessionId,
+                                balance = reconn.balanceInfo.amount,
+                                statusDetail = statusMsg,
+                                balanceId = reconn.balanceInfo.balanceId,
+                                currency = reconn.balanceInfo.currency,
+                                iqSsid = reconn.ssid
+                            )
+                            localRepository.updateUserBalanceAndMode(
+                                userId = currentUserId,
+                                newBalance = reconn.balanceInfo.amount,
+                                mode = ExecutionMode.SIMULATION,
+                                markSavedTimestamp = true
+                            )
+                            _livePracticeSession.update { s ->
+                                (s ?: sessionNow).copy(
+                                    isAuthenticated = true,
+                                    connected = true,
+                                    connectorName = "IQ Option Practice (Real)",
+                                    practiceBalance = reconn.balanceInfo.amount,
+                                    practiceBalanceId = reconn.balanceInfo.balanceId,
+                                    currency = reconn.balanceInfo.currency,
+                                    latencyMs = reconn.latencyMs,
+                                    sessionId = reconn.sessionId,
+                                    statusDetail = statusMsg,
+                                    isRealBrokerSession = true
+                                )
+                            }
+                        }
+                        is IqOptionAuthOutcome.RequiresTwoFactor -> {
+                            _livePracticeSession.update { s ->
+                                (s ?: sessionNow).copy(
+                                    connected = false,
+                                    requiresTwoFactor = true,
+                                    twoFactorToken = reconn.twoFactorToken,
+                                    twoFactorMethod = reconn.method,
+                                    statusDetail = reconn.detail
+                                )
+                            }
+                            finishPipeline(ExecutionStage.IDLE, reconn.detail)
+                            return
+                        }
+                        is IqOptionAuthOutcome.Error -> {
+                            finishPipeline(
+                                ExecutionStage.IDLE,
+                                "ไม่สามารถเชื่อมต่อบัญชี IQ Option Practice อัตโนมัติได้: ${reconn.message}"
+                            )
+                            return
+                        }
+                    }
                 }
 
                 val orderRes = iqOptionClient.placePracticeOption(
@@ -1370,6 +1486,8 @@ class TradingViewModel(
         } catch (e: Exception) {
             Log.e(TAG, "Execution pipeline error", e)
             finishPipeline(ExecutionStage.IDLE, "เกิดข้อผิดพลาดในวงจรคำสั่ง: ${e.localizedMessage}")
+        } finally {
+            _terminalState.update { it.copy(isOrderInFlight = false) }
         }
     }
 
@@ -2811,6 +2929,16 @@ class TradingViewModel(
     private fun activeStrategy(): StrategyConfig {
         val list = (strategiesState.value as? LocalUiState.Success)?.data.orEmpty()
         return list.firstOrNull { it.active } ?: list.firstOrNull() ?: StrategyConfig(userId = currentUserId)
+    }
+
+    private fun effectiveActiveStrategy(): StrategyConfig {
+        val base = activeStrategy()
+        val term = _terminalState.value
+        return base.copy(
+            instrument = term.selectedInstrument,
+            timeframe = term.selectedTimeframe.code,
+            expirySeconds = term.selectedTimeframe.defaultExpirySec
+        )
     }
 
     private fun currentRiskPolicy(): RiskPolicy =

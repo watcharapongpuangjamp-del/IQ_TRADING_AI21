@@ -152,8 +152,9 @@ fun AppNavigation(localUserId: String = "local_trader") {
     LaunchedEffect(snackbarMessage) {
         val msg = snackbarMessage
         if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
             viewModel.clearSnackbar()
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg)
         }
     }
 

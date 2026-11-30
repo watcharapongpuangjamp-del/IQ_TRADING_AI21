@@ -1133,8 +1133,10 @@ class TradingEnginesUnitTest {
         assertEquals(3, typeTurbo2)
         assertEquals(1_700_000_040L, expNextMin)
 
-        val (_, typeBinary) = codec.computeExpirationTimestamp(1_700_000_010L, 600)
+        val (expBinary, typeBinary) = codec.computeExpirationTimestamp(1_700_000_010L, 600)
         assertEquals(1, typeBinary)
+        assertEquals(0L, expBinary % 900L)
+        assertTrue(expBinary - 1_700_000_010L >= 300L)
 
         assertEquals(listOf(1, 76), codec.candidateActiveIds("EUR/USD"))
     }

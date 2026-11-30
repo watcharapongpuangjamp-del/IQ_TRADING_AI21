@@ -509,19 +509,27 @@ object IqOptionProtocolCodec {
     }
 
     /**
-     * Computes IQ Option minute-aligned expiration Unix timestamp and option_type_id.
-     * - `3` = Turbo options (<= 5 min)
-     * - `1` = Binary options (> 5 min)
-     * Advances by an extra minute if < 30s remain in the current minute.
+     * Computes IQ Option's aligned expiration Unix timestamp and option_type_id.
+     * - `3` = Turbo options (<= 5 min): minute-aligned with 30s purchase cutoff.
+     * - `1` = Binary options (> 5 min): 15-minute (900s) slot-aligned with >= 300s buffer.
      */
     fun computeExpirationTimestamp(nowEpochSec: Long, expirySeconds: Int): Pair<Long, Int> {
         val minutes = max(1, (expirySeconds + 59) / 60)
         val optionTypeId = if (minutes <= 5) 3 else 1
-        val currentMinute = nowEpochSec - (nowEpochSec % 60L)
-        val secondsLeft = 60L - (nowEpochSec % 60L)
-        val baseMinute = currentMinute + if (secondsLeft < 30L) 120L else 60L
-        val expired = baseMinute + (minutes - 1) * 60L
-        return expired to optionTypeId
+        if (optionTypeId == 3) {
+            val currentMinute = nowEpochSec - (nowEpochSec % 60L)
+            val secondsLeft = 60L - (nowEpochSec % 60L)
+            val baseMinute = currentMinute + if (secondsLeft < 30L) 120L else 60L
+            val expired = baseMinute + (minutes - 1) * 60L
+            return expired to optionTypeId
+        }
+        val slotStep = 900L
+        var binaryExpired = ((nowEpochSec / slotStep) + 1L) * slotStep
+        val minLeadSec = max(300L, minutes * 60L - 120L)
+        while ((binaryExpired - nowEpochSec) < minLeadSec) {
+            binaryExpired += slotStep
+        }
+        return binaryExpired to optionTypeId
     }
 
     fun buildOpenOptionBody(
@@ -1065,7 +1073,7 @@ class IqOptionDirectClient(
         }
         for (ver in listOf("3.0", "1.0")) {
             val resp = runCatching {
-                sendMessage("get-initialization-data", JSONObject(), version = ver, timeoutMs = 6_000L)
+                sendMessage("get-initialization-data", JSONObject(), version = ver, timeoutMs = 12_000L)
             }.getOrNull() ?: continue
             val parsed = IqOptionProtocolCodec.parseInitializationData(resp.optJSONObject("msg"), serverNowEpochSec())
             if (parsed != null) {
@@ -1401,22 +1409,44 @@ class IqOptionDirectClient(
                 .put("asset_id", aid)
                 .put("instrument_index", picked.instrumentIndex)
 
-            val placeResp = sendMessage("digital-options.place-digital-option", placeBody, version = "1.0", timeoutMs = 8_000L)
-            val statusCode = placeResp.optInt("status", 0)
-            val msg = placeResp.optJSONObject("msg")
-            val digId = msg?.opt("id")?.toString()?.takeIf { it.isNotBlank() && it != "null" }
-            if (statusCode < 4000 && digId != null) {
-                digitalOrderMap[digId] = roundedAmount
+            var lastDigitalError: String? = null
+            for (ver in listOf("1.0", "2.0")) {
+                val placeResp = sendMessage("digital-options.place-digital-option", placeBody, version = ver, timeoutMs = 8_000L)
+                val statusCode = placeResp.optInt("status", 0)
+                val msgObj = placeResp.optJSONObject("msg")
+                val rawMsgVal = placeResp.opt("msg")
+                val digId = msgObj?.opt("id")?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: if (msgObj == null && rawMsgVal != null && rawMsgVal !is Boolean && rawMsgVal !is JSONArray) {
+                        rawMsgVal.toString().takeIf { it.isNotBlank() && it != "null" && it.all { ch -> ch.isDigit() } }
+                    } else null
+
+                if (statusCode < 4000 && digId != null) {
+                    digitalOrderMap[digId] = roundedAmount
+                    return IqOptionOrderAck(
+                        brokerOrderId = digId,
+                        entryPrice = fallbackEntryPrice,
+                        expiresAtSec = picked.expirationSec,
+                        optionTypeId = 8,
+                        activeId = aid,
+                        rejectedReason = null,
+                        activeLabel = label,
+                        profitPercent = 85,
+                        isDigital = true
+                    )
+                }
+                lastDigitalError = msgObj?.optString("message", "")?.takeIf { it.isNotBlank() }
+                    ?: msgObj?.optString("reason", "")?.takeIf { it.isNotBlank() }
+                    ?: rawMsgVal?.toString()?.takeIf { it.isNotBlank() && it != "null" && it != "false" }
+            }
+            if (!lastDigitalError.isNullOrBlank() && !IqOptionProtocolCodec.isRetryableAvailabilityError(lastDigitalError)) {
                 return IqOptionOrderAck(
-                    brokerOrderId = digId,
+                    brokerOrderId = "",
                     entryPrice = fallbackEntryPrice,
                     expiresAtSec = picked.expirationSec,
                     optionTypeId = 8,
                     activeId = aid,
-                    rejectedReason = null,
-                    activeLabel = label,
-                    profitPercent = 85,
-                    isDigital = true
+                    rejectedReason = lastDigitalError,
+                    activeLabel = label
                 )
             }
         }

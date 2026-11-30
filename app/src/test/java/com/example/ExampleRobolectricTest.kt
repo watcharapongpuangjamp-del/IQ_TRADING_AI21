@@ -240,4 +240,29 @@ class ExampleRobolectricTest {
       assertEquals("do1A_SPT", digPicked?.instrumentId)
       assertEquals(12L, digPicked?.instrumentIndex)
     }
+
+  @Test
+  fun `selecting otc instrument chip syncs execution header and places practice call with inline feedback`() {
+    composeTestRule.setContent {
+      IQTradingTheme {
+        AppNavigation()
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("auth_quick_demo_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("instrument_EUR_USD-OTC").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    composeTestRule.onNodeWithTag("instrument_EUR_USD-OTC").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("manual_call_button").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    composeTestRule.onNodeWithTag("manual_call_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 8_000L) {
+      composeTestRule.onAllNodesWithTag("order_feedback_banner").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("order_feedback_banner").assertExists()
+  }
 }

@@ -694,7 +694,7 @@ fun TerminalScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "โมเดล: ${activeSelectedMlModel.displayName} • วงเงิน $${String.format("%.0f", activeStrategy.tradeAmount)} • เหลือ ${risk.remainingDailyTrades} ไม้",
+                                    text = "${terminalState.selectedInstrument} (${terminalState.selectedTimeframe.code}) • ${activeSelectedMlModel.displayName} • วงเงิน $${String.format("%.0f", activeStrategy.tradeAmount)} • เหลือ ${risk.remainingDailyTrades} ไม้",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -836,6 +836,34 @@ fun TerminalScreen(
                             color = tradingColors.cyan,
                             style = MaterialTheme.typography.labelLarge
                         )
+                    }
+
+                    val feedbackText = terminalState.lastOrderFeedback
+                    if (!feedbackText.isNullOrBlank()) {
+                        val isErrorFeedback = feedbackText.contains("ไม่สำเร็จ") ||
+                            feedbackText.contains("ปฏิเสธ") ||
+                            feedbackText.contains("ผิดพลาด") ||
+                            feedbackText.contains("ระงับ") ||
+                            feedbackText.contains("NO TRADE") ||
+                            feedbackText.contains("ไม่พอ") ||
+                            feedbackText.contains("ไม่พร้อม")
+                        val feedbackBg = if (isErrorFeedback) tradingColors.warningContainer else tradingColors.bullishContainer
+                        val feedbackTint = if (isErrorFeedback) tradingColors.warning else tradingColors.bullish
+                        Surface(
+                            color = feedbackBg,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, feedbackTint.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("order_feedback_banner")
+                        ) {
+                            Text(
+                                text = feedbackText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                 }
             }
