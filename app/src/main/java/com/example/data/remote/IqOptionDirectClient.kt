@@ -280,14 +280,50 @@ object IqOptionProtocolCodec {
      * never be reused as the broker contract expiry. The current verified
      * Binary route requests the broker's 15-minute expiry slot.
      */
+    /**
+     * Expiry capability matrix verified for the current Phase C1 executor.
+     *
+     * Classic Binary currently exposes only the verified 15-minute contract slot.
+     * Turbo durations (1-5m) are intentionally not enabled here: they require the
+     * separate BLITZ/Turbo executor and settlement path, not just a shorter number.
+     */
+    fun supportedDurationsForMode(mode: TradingInvestmentMode): List<Int> = when (mode) {
+        TradingInvestmentMode.BINARY -> listOf(BINARY_CONTRACT_EXPIRY_SECONDS)
+        TradingInvestmentMode.BLITZ,
+        TradingInvestmentMode.DIGITAL,
+        TradingInvestmentMode.FUTURE -> emptyList()
+    }
+
+    /**
+     * Selects a broker-supported contract duration independently from chart TF.
+     * Phase C1 currently has one verified Binary duration, so dynamic selection
+     * safely resolves to 900s until additional broker contract capabilities pass tests.
+     */
+    fun selectDurationSeconds(
+        mode: TradingInvestmentMode,
+        preferredDurationSeconds: Int,
+        confidenceScore: Int,
+        marketRegime: String
+    ): Int {
+        val supported = supportedDurationsForMode(mode)
+        require(supported.isNotEmpty()) {
+            "ยังไม่มี Duration Executor ที่ยืนยันแล้วสำหรับ ${mode.name}"
+        }
+        require(confidenceScore in 0..100) { "confidenceScore ต้องอยู่ระหว่าง 0-100" }
+        val selected = supported.minByOrNull { kotlin.math.abs(it - preferredDurationSeconds) }
+            ?: throw IllegalStateException("ไม่พบ Duration ที่ Broker รองรับ")
+        return selected
+    }
+
     fun requestedExpirySecondsForMode(
         mode: TradingInvestmentMode,
         selectedExpirySeconds: Int
     ): Int {
-        require(mode == TradingInvestmentMode.BINARY) {
-            "Phase C1 เปิดใช้งานเฉพาะ Classic Binary; โหมดอื่นยังไม่พร้อม"
+        val supported = supportedDurationsForMode(mode)
+        require(selectedExpirySeconds in supported) {
+            "Duration ${selectedExpirySeconds}s ไม่อยู่ในรายการที่ยืนยันแล้วสำหรับ ${mode.name}: ${supported.joinToString()}s"
         }
-        return BINARY_CONTRACT_EXPIRY_SECONDS
+        return selectedExpirySeconds
     }
 
     fun resolveTradableTargets(
