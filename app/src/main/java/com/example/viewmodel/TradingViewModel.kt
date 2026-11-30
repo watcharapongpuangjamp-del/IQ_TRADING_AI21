@@ -3,6 +3,9 @@ package com.example.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.TerminalLogEntry
+import com.example.data.local.TerminalLogLevel
+import com.example.data.local.TerminalLogPreferencesEntity
 import com.example.data.remote.BackendConnectorClient
 import com.example.data.remote.IqOptionAuthOutcome
 import com.example.data.remote.IqOptionDirectClient
@@ -241,6 +244,42 @@ class TradingViewModel(
             .catch { emit(LocalUiState.Error(unwrapSqlError(it, "โหลดสรุปผลรายวัน SQLite ไม่สำเร็จ"))) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), LocalUiState.Loading)
 
+    val terminalLogs: StateFlow<List<TerminalLogEntry>> = localRepository.observeTerminalLogs(currentUserId)
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val terminalLogPreferences: StateFlow<TerminalLogPreferencesEntity?> = localRepository.observeTerminalLogPreferences(currentUserId)
+        .catch { emit(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    fun setTerminalLogMinimumLevel(level: TerminalLogLevel) {
+        viewModelScope.launch {
+            val notifications = terminalLogPreferences.value?.notificationsEnabled ?: true
+            localRepository.saveTerminalLogPreferences(currentUserId, level, notifications)
+                .onSuccess { logTerminal(TerminalLogLevel.INFO, "SETTINGS", "ปรับระดับ Terminal Log เป็น ${level.label}") }
+                .onFailure { _snackbarMessage.value = "บันทึกระดับ Log ไม่สำเร็จ: ${it.localizedMessage}" }
+        }
+    }
+
+    fun setTerminalLogNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val level = TerminalLogLevel.safeValueOf(terminalLogPreferences.value?.minimumLevel)
+            localRepository.saveTerminalLogPreferences(currentUserId, level, enabled)
+                .onSuccess { logTerminal(TerminalLogLevel.INFO, "SETTINGS", if (enabled) "เปิดการแจ้งเตือนแล้ว" else "ปิดการแจ้งเตือนทั่วไปแล้ว") }
+        }
+    }
+
+    fun clearTerminalLogs() {
+        viewModelScope.launch {
+            localRepository.clearTerminalLogs(currentUserId)
+                .onFailure { _snackbarMessage.value = "ล้าง Terminal Log ไม่สำเร็จ: ${it.localizedMessage}" }
+        }
+    }
+
+    fun logTerminal(level: TerminalLogLevel, category: String, message: String, details: String? = null) {
+        viewModelScope.launch { localRepository.appendTerminalLog(currentUserId, level, category, message, details) }
+    }
+
     private val _analyticsModeFilter = MutableStateFlow("SIMULATION")
     val analyticsModeFilter: StateFlow<String> = _analyticsModeFilter.asStateFlow()
 
@@ -408,6 +447,7 @@ class TradingViewModel(
     }
 
     fun selectInstrument(symbol: String) {
+        logTerminal(TerminalLogLevel.INFO, "MARKET", "เปลี่ยนสินทรัพย์เป็น $symbol")
         _terminalState.update {
             it.copy(
                 selectedInstrument = symbol,
@@ -427,6 +467,7 @@ class TradingViewModel(
     }
 
     fun selectTimeframe(timeframe: Timeframe) {
+        logTerminal(TerminalLogLevel.INFO, "MARKET", "เปลี่ยน Timeframe เป็น ${timeframe.code}")
         _terminalState.update {
             it.copy(
                 selectedTimeframe = timeframe,
@@ -451,6 +492,7 @@ class TradingViewModel(
     }
 
     fun selectTradingInvestmentMode(mode: TradingInvestmentMode) {
+        logTerminal(TerminalLogLevel.INFO, "EXECUTION", "เลือกประเภทสัญญา ${mode.labelTh}")
         _terminalState.update { it.copy(tradingInvestmentMode = mode) }
         viewModelScope.launch {
             val current = activeStrategy()
@@ -1066,6 +1108,7 @@ class TradingViewModel(
 
     private suspend fun runTradePipeline(forcedDirection: TradeDirection?, isAuto: Boolean) {
         if (_terminalState.value.isOrderInFlight) return
+        logTerminal(TerminalLogLevel.INFO, "EXECUTION", if (isAuto) "เริ่มรอบ Auto-Trade" else "เริ่มคำสั่ง Manual")
         _terminalState.update { it.copy(isOrderInFlight = true, executionStage = ExecutionStage.MARKET_DATA) }
 
         try {
@@ -1091,6 +1134,7 @@ class TradingViewModel(
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.STRATEGY_VALIDATION) }
             if (directionToUse == TradeDirection.NO_TRADE) {
+                logTerminal(TerminalLogLevel.INFO, "SIGNAL", "AI ประเมินเป็น NO TRADE — ไม่ส่งคำสั่ง")
                 finishPipeline(ExecutionStage.IDLE, "AI แนะนำ NO TRADE — รอจังหวะที่ชัดเจนกว่านี้")
                 return
             }
@@ -1926,6 +1970,7 @@ class TradingViewModel(
             if (backendClient.isValidHttpUrl(baseUrl)) {
                 backendClient.syncEmergencyStop(baseUrl, credentialVault.getBackendToken(), stopped = true)
             }
+            logTerminal(TerminalLogLevel.CRITICAL, "RISK", "EMERGENCY STOP ทำงานแล้ว", "ปิด Auto-Trade และระงับคำสั่งซื้อขายทั้งหมด")
             _snackbarMessage.value = "EMERGENCY STOP ทำงานแล้ว — ระงับคำสั่งซื้อขายทั้งหมด"
             dispatchAlerts(
                 isRiskAlert = true,
@@ -1944,6 +1989,7 @@ class TradingViewModel(
             if (backendClient.isValidHttpUrl(baseUrl)) {
                 backendClient.syncEmergencyStop(baseUrl, credentialVault.getBackendToken(), stopped = false)
             }
+            logTerminal(TerminalLogLevel.WARNING, "RISK", "ปลดล็อก Emergency Stop แล้ว", "Auto-Trade ยังคงปิดอยู่")
             _snackbarMessage.value = "ปลดล็อก Emergency Stop แล้ว (Auto-Trade ยังคงปิดอยู่)"
         }
     }
