@@ -225,6 +225,7 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
         asyncio.run(first.connect())
         submitted = asyncio.run(first.submit_order("EURUSD-OTC", "1m", "CALL", 5.0, 60, "corr-restart"))
         self.assertEqual(submitted.payout_percent, 87.0)
+        self.assertEqual(first._orders[submitted.broker_order_id]["expiry_seconds"], 60)
         asyncio.run(first.disconnect())
 
         # New connector instance simulates a backend process restart.
