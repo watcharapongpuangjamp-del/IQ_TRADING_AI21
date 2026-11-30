@@ -28,6 +28,25 @@ class FakeClient:
             for i in range(count)
         ]
 
+    def assets(self):
+        return [{
+            "symbol": "EURUSD-OTC", "name": "EUR/USD OTC", "class": "Forex",
+            "opcode": 101, "status": "Open", "payout_percent": 87.0,
+            "sector": "forex", "schedule": None, "extras": None,
+        }]
+
+    def asset_status(self, symbol):
+        return "Open"
+
+    def payout(self, symbol, seconds=60):
+        return {
+            "symbol": symbol, "expiration_seconds": seconds, "profit_percent": 87.0,
+            "is_spot": False, "strike": None, "closed": False,
+        }
+
+    def ticks(self, symbol, seconds=2.0):
+        return [{"price": 1.12345, "bid": 1.1234, "ask": 1.1235, "at_ms": 1_700_000_000_123}]
+
     def close(self):
         self.closed = True
 
@@ -84,6 +103,33 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             asyncio.run(connector.get_balance_snapshot())
         self.assertFalse(connector.connected)
+        asyncio.run(connector.disconnect())
+
+    def test_asset_catalog_preserves_native_symbol_and_metadata(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        assets = asyncio.run(connector.get_assets())
+        self.assertEqual(assets[0]["symbol"], "EURUSD-OTC")
+        self.assertEqual(assets[0]["status"], "Open")
+        self.assertEqual(assets[0]["payout_percent"], 87.0)
+        asyncio.run(connector.disconnect())
+
+    def test_payout_is_returned_for_exact_symbol_and_expiry(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        payout = asyncio.run(connector.get_payout("EURUSD-OTC", 60))
+        self.assertEqual(payout["symbol"], "EURUSD-OTC")
+        self.assertEqual(payout["expiration_seconds"], 60)
+        self.assertEqual(payout["profit_percent"], 87.0)
+        asyncio.run(connector.disconnect())
+
+    def test_tick_stream_preserves_native_timestamp_and_bid_ask(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        ticks = asyncio.run(connector.get_ticks("EURUSD-OTC", 1.0))
+        self.assertEqual(ticks[0]["at_ms"], 1_700_000_000_123)
+        self.assertEqual(ticks[0]["bid"], 1.1234)
+        self.assertEqual(ticks[0]["ask"], 1.1235)
         asyncio.run(connector.disconnect())
 
     def test_candles_are_mapped_from_native_epoch_seconds_to_milliseconds(self):
