@@ -889,7 +889,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cripsy Practice account verification failed.")
             if request.mode != ExecutionMode.DEMO:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cripsy broker orders require explicit DEMO execution mode.")
-            if request.direction not in (TradeDirection.CALL, TradeDirection.PUT):
+            if request.direction.value not in ("CALL", "PUT"):
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cripsy classic orders support CALL or PUT only.")
             if request.expiry_seconds % 60:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cripsy classic expiry must be a whole number of minutes.")
