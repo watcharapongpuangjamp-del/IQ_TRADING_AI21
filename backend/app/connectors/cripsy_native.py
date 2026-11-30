@@ -164,16 +164,40 @@ class CripsyPracticeConnector(BrokerConnector):
             raise RuntimeError(f"Cripsy returned only {len(candles)} candles; at least 25 are required.")
         return candles
 
-    async def get_balance(self) -> float:
+    async def get_balance_snapshot(self) -> Dict[str, Any]:
         client = self._require_client()
+        is_connected = await asyncio.to_thread(client.is_connected)
+        if not is_connected:
+            self._connected = False
+            raise ConnectionError("Cripsy Practice session is disconnected.")
+        session = await asyncio.to_thread(client.session)
         balance = await asyncio.to_thread(client.balance)
+        if not isinstance(session, dict) or self._account_type(session) != "practice":
+            self._connected = False
+            raise PermissionError("Cripsy session is no longer confirmed as Practice.")
         if not isinstance(balance, dict) or self._account_type(balance) != "practice":
             self._connected = False
             raise PermissionError("Active Cripsy balance is no longer confirmed as Practice.")
-        self._balance = self._finite_number(balance.get("amount"), "balance")
-        if self._balance < 0:
-            raise ValueError("Cripsy returned a negative balance.")
-        return round(self._balance, 2)
+        amount = self._finite_number(balance.get("amount"), "balance")
+        balance_id = int(balance.get("balance_id", balance.get("id")))
+        currency = str(balance.get("currency", "USD")).upper()
+        if amount < 0 or balance_id <= 0 or not currency:
+            raise ValueError("Cripsy returned invalid Practice balance metadata.")
+        self._balance = amount
+        self._balance_id = balance_id
+        self._currency = currency
+        return {
+            "connected": True,
+            "account_type": "PRACTICE",
+            "balance": round(amount, 2),
+            "currency": currency,
+            "balance_id": balance_id,
+            "source": "CRIPSY_NATIVE",
+        }
+
+    async def get_balance(self) -> float:
+        snapshot = await self.get_balance_snapshot()
+        return snapshot["balance"]
 
     async def submit_order(self, instrument: str, timeframe: str, direction: str, amount: float,
                            expiry_seconds: int, correlation_id: Optional[str] = None) -> ConnectorOrderResult:
