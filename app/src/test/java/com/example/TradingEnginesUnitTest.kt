@@ -14,8 +14,57 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.flow.first
 
 class TradingEnginesUnitTest {
+
+    @Test
+    fun terminalLogDao_keepsUsersIsolated_andTrimsOldRecords() {
+        kotlinx.coroutines.runBlocking {
+            val dao = InMemoryTradingDao()
+            repeat(1005) { index ->
+                dao.insertTerminalLog(
+                    com.example.data.local.TerminalLogEntity(
+                        id = "log-$index",
+                        userId = "user-a",
+                        level = "INFO",
+                        category = "TEST",
+                        message = "event-$index",
+                        details = null,
+                        timestampMillis = index.toLong()
+                    )
+                )
+            }
+            dao.insertTerminalLog(
+                com.example.data.local.TerminalLogEntity(
+                    id = "other-user",
+                    userId = "user-b",
+                    level = "ERROR",
+                    category = "TEST",
+                    message = "isolated",
+                    details = null,
+                    timestampMillis = 2000L
+                )
+            )
+            dao.trimTerminalLogs("user-a")
+            val retained = dao.observeTerminalLogs("user-a").first()
+            assertEquals(1000, retained.size)
+            assertEquals("log-1004", retained.first().id)
+            assertFalse(retained.any { it.id == "log-0" })
+            assertEquals(1, dao.observeTerminalLogs("user-b").first().size)
+
+            val preferences = com.example.data.local.TerminalLogPreferencesEntity(
+                userId = "user-a",
+                minimumLevel = "ERROR",
+                notificationsEnabled = false,
+                updatedAtMillis = 3000L
+            )
+            dao.upsertTerminalLogPreferences(preferences)
+            assertEquals(preferences, dao.getTerminalLogPreferences("user-a"))
+            dao.clearTerminalLogs("user-a")
+            assertTrue(dao.observeTerminalLogs("user-a").first().isEmpty())
+        }
+    }
 
     @Test
     fun technicalAnalysis_and_signalEngine_computeValidBounds() {
