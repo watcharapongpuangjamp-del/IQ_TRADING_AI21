@@ -344,6 +344,22 @@ fun StrategyRiskScreen(
                             ) {
                                 Text("บันทึกกลยุทธ์ลง SQLite", fontWeight = FontWeight.Bold)
                             }
+
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    onRunBacktest(instrument, Timeframe.M1, strategy.id, tradeAmount)
+                                    selectedTab = 3
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, tradingColors.cyan),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("run_strategy_backtest_button")
+                            ) {
+                                Text("ทดสอบ Backtest กลยุทธ์นี้ (SQLite History)", color = tradingColors.cyan, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
