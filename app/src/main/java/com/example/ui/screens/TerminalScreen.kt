@@ -471,7 +471,7 @@ fun TerminalScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "เวลาสัญญา: 15 นาที (900 วินาที) • แยกจาก Timeframe กราฟ 1m / 5m / 15m",
+                    text = "รอบหมดอายุ Binary 15m • Broker จัดแนวเวลาจริงตามรอบตลาด จึงอาจไม่ครบ 15 นาทีหลังส่งคำสั่ง",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
