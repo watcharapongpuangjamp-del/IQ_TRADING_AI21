@@ -302,7 +302,6 @@ class TradeExecutionEngine:
                         instrument=record.instrument,
                         amount=record.amount,
                         direction=record.direction,
-                        expiry_seconds=record.expiry_seconds if hasattr(record, "expiry_seconds") else 60,
                         entry_price=record.entry_price,
                         payout_percent=float(record.payout_rate) * 100.0,
                         correlation_id=record.correlation_id,
