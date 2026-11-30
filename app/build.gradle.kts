@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.iqtrading.mrxkqp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = providers.environmentVariable("APP_VERSION_CODE").orElse("2").get().toInt()
+    versionName = providers.environmentVariable("APP_VERSION_NAME").orElse("1.0.1").get()
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
