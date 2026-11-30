@@ -211,6 +211,24 @@ class LocalOrderLedgerDaoTest {
         assertEquals("broker-confirmed-1", saved?.brokerOrderId)
     }
 
+
+    @Test
+    fun startupRecoveryMarksInFlightOrdersUnknownWithoutRetry() = runBlocking {
+        val inFlight = intent("restart-1", "restart-idem-1").copy(status = "SUBMISSION_SENT")
+        val accepted = intent("restart-2", "restart-idem-2").copy(
+            status = "BROKER_ACCEPTED",
+            brokerOrderId = "broker-restart-2"
+        )
+        assertTrue(dao.createIntentWithEvent(inFlight, event("restart-1", "SUBMISSION_SENT")))
+        assertTrue(dao.createIntentWithEvent(accepted, event("restart-2", "BROKER_ACCEPTED")))
+
+        val recovered = dao.recoverInterruptedSubmissions(9_000L)
+        assertEquals(1, recovered)
+        assertEquals("UNKNOWN", dao.getIntent("restart-1")?.status)
+        assertEquals("BROKER_ACCEPTED", dao.getIntent("restart-2")?.status)
+        assertEquals(0, dao.recoverInterruptedSubmissions(10_000L))
+    }
+
     private fun intent(localOrderId: String, idempotencyKey: String) = LocalOrderIntentEntity(
         localOrderId = localOrderId,
         idempotencyKey = idempotencyKey,
