@@ -455,7 +455,8 @@ class TradingViewModel(
         viewModelScope.launch {
             val current = activeStrategy()
             val newExpiry = when (mode) {
-                TradingInvestmentMode.BLITZ -> 30
+                // The verified Turbo expiry calculator is minute-aligned; do not request an unverified 30s expiry.
+                TradingInvestmentMode.BLITZ -> 60
                 TradingInvestmentMode.BINARY -> 60
                 TradingInvestmentMode.DIGITAL -> 300
                 TradingInvestmentMode.FUTURE -> 900
@@ -1213,7 +1214,8 @@ class TradingViewModel(
                     direction = directionToUse.name,
                     amount = strategy.tradeAmount,
                     expirySeconds = strategy.expirySeconds,
-                    fallbackEntryPrice = entryPrice
+                    fallbackEntryPrice = entryPrice,
+                    investmentMode = _terminalState.value.tradingInvestmentMode
                 )
                 if (orderRes.isFailure) {
                     val safeErr = SecretRedactor.redact(orderRes.exceptionOrNull()?.localizedMessage)
