@@ -70,7 +70,7 @@ enum class Timeframe(val code: String, val defaultExpirySec: Int) {
 }
 
 enum class TradingInvestmentMode(val code: String, val labelTh: String, val description: String) {
-    BLITZ("BLITZ", "Blitz (60s Turbo)", "Turbo expiry ที่ระบบรองรับในขณะนี้: 60 วินาที"),
+    BLITZ("BLITZ", "Blitz / Turbo (รอบนาที)", "เป้าหมาย 60 วินาที แต่ Broker จัดเวลาหมดอายุตามรอบนาที ระยะจริงอาจประมาณ 30–90 วินาที"),
     BINARY("BINARY", "Binary Options", "ออปชันมาตรฐาน กำหนดเวลาหมดอายุชัดเจน"),
     DIGITAL("DIGITAL", "Digital Options", "ออปชันพรีเมียม สไตรค์ไพรซ์ยืดหยุ่น กำไรสูง"),
     FUTURE("FUTURE", "FX / CFD / Futures", "สัญญาซื้อขายล่วงหน้าและฟอเร็กซ์ระยะกลางถึงยาว");
