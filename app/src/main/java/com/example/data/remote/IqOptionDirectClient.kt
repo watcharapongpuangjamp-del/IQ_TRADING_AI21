@@ -114,6 +114,7 @@ sealed interface AuthParseResult {
  * Strictly enforces Practice (`type == 4`) account isolation.
  */
 object IqOptionProtocolCodec {
+    const val BINARY_CONTRACT_EXPIRY_SECONDS = 900
     const val DEFAULT_LOGIN_URL = "https://auth.iqoption.com/api/v2/login"
     const val DEFAULT_VERIFY_2FA_URL = "https://auth.iqoption.com/api/v2/verify/2fa"
     const val DEFAULT_WS_URL = "wss://iqoption.com/echo/websocket"
@@ -272,30 +273,18 @@ object IqOptionProtocolCodec {
     }
 
     /**
-     * Resolve the contract duration independently from chart timeframe.
-     * Blitz is a fixed 60-second Turbo request. The current Binary protocol
-     * only supports the 15-minute slot contract in this connector.
+     * Phase C1 is Binary-only. Chart timeframe is an analysis setting and must
+     * never be reused as the broker contract expiry. The current verified
+     * Binary route requests the broker's 15-minute expiry slot.
      */
     fun requestedExpirySecondsForMode(
         mode: TradingInvestmentMode,
         selectedExpirySeconds: Int
-    ): Int = when (mode) {
-        TradingInvestmentMode.BLITZ -> 60
-        TradingInvestmentMode.BINARY -> {
-            require(selectedExpirySeconds == 900) {
-                "IQ Option Binary รองรับเฉพาะ Timeframe 15m ในตัวเชื่อมต่อนี้; เลือก Blitz/Turbo สำหรับ 1m หรือ 5m"
-            }
-            selectedExpirySeconds
+    ): Int {
+        require(mode == TradingInvestmentMode.BINARY) {
+            "Phase C1 เปิดใช้งานเฉพาะ Classic Binary; โหมดอื่นยังไม่พร้อม"
         }
-        TradingInvestmentMode.DIGITAL -> {
-            require(selectedExpirySeconds in setOf(60, 300, 900)) {
-                "Digital expiry ต้องเป็น 60, 300 หรือ 900 วินาที"
-            }
-            selectedExpirySeconds
-        }
-        TradingInvestmentMode.FUTURE -> throw UnsupportedOperationException(
-            "โหมด FX / CFD / Futures ยังไม่มี Executor และ Settlement Protocol ที่ยืนยันแล้ว"
-        )
+        return BINARY_CONTRACT_EXPIRY_SECONDS
     }
 
     fun resolveTradableTargets(
