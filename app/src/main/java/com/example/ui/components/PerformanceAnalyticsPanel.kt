@@ -84,7 +84,7 @@ fun PerformanceAnalyticsPanel(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "SIM ${report.simulationSummary.totalTrades} ไม้ | LIVE ${report.liveSummary.totalTrades} ไม้",
+                        text = "SIM ${report.simulationSummary.totalTrades} ไม้ | PRACTICE แยกดูได้ | LIVE ${report.liveSummary.totalTrades} ไม้",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
