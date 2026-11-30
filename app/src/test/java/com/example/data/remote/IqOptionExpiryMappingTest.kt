@@ -38,7 +38,6 @@ class IqOptionExpiryMappingTest {
         // A 15-minute Binary selection can legitimately remain open for 26m16s
         // because IQ Option aligns classic Binary contracts to 15-minute slots.
         assertEquals(1_576L, expiryEpoch - openedAt)
-        assertEquals(900L, 900L)
     }
 
     @Test
