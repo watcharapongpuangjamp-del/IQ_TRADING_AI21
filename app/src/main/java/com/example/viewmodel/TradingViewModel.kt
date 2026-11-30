@@ -552,6 +552,13 @@ class TradingViewModel(
     }
 
     fun selectTradingInvestmentMode(mode: TradingInvestmentMode) {
+        val isCripsyPractice = _backendHealth.value.connected &&
+            _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true) &&
+            practiceSession.value.accountType.equals("PRACTICE", ignoreCase = true)
+        if (isCripsyPractice && mode != TradingInvestmentMode.BINARY) {
+            _snackbarMessage.value = "Cripsy Phase C1 รองรับ Classic Binary เท่านั้น; Blitz ต้องใช้ buy_blitz แยก ซึ่งยังไม่เปิดใช้งาน"
+            return
+        }
         _terminalState.update { it.copy(tradingInvestmentMode = mode) }
         viewModelScope.launch {
             val current = activeStrategy()
@@ -1385,12 +1392,11 @@ class TradingViewModel(
                 ?: SUPPORTED_INSTRUMENTS.first()
             val entryPrice = candles.last().close
             val investmentMode = _terminalState.value.tradingInvestmentMode
-            if (isCripsyPractice && investmentMode !in setOf(
-                    TradingInvestmentMode.BLITZ,
-                    TradingInvestmentMode.BINARY
+            if (isCripsyPractice && investmentMode != TradingInvestmentMode.BINARY) {
+                finishPipeline(
+                    ExecutionStage.IDLE,
+                    "Cripsy Phase C1 ใช้ Classic Binary เท่านั้น; Blitz ต้องใช้ buy_blitz แยก ซึ่งยังไม่เปิดใช้งาน"
                 )
-            ) {
-                finishPipeline(ExecutionStage.IDLE, "Cripsy Phase C1 รองรับเฉพาะ Classic/Turbo (BLITZ/BINARY); Digital และ Future ยังไม่เปิด")
                 return
             }
             val executionExpirySeconds = when (investmentMode) {
