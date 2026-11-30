@@ -367,7 +367,8 @@ class CripsyPracticeConnector(BrokerConnector):
         if value in {"loss", "lost", "loose"}:
             return "LOST"
         if value in {"equal", "draw"}:
-            return "EQUAL"
+            # Current ledger does not model refunded/equal outcomes distinctly.
+            return "UNKNOWN"
         return "UNKNOWN"
 
     async def get_order_status(self, order_id: str) -> ConnectorOrderResult:
