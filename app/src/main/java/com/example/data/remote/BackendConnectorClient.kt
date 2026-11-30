@@ -48,6 +48,11 @@ interface FastApiTradingApi {
         @Header("Authorization") authHeader: String?
     ): Response<HealthResponseDto>
 
+    @GET("api/v1/account/balance")
+    suspend fun getPracticeBalance(
+        @Header("Authorization") authHeader: String?
+    ): Response<PracticeBalanceDto>
+
     @GET("api/v1/candles")
     suspend fun getCandles(
         @Header("Authorization") authHeader: String?,
@@ -520,6 +525,18 @@ class BackendConnectorClient {
                 liveAuthorized = false,
                 statusMessage = "ไม่สามารถติดต่อ FastAPI: $safeError"
             )
+        }
+    }
+
+    suspend fun fetchPracticeBalance(
+        baseUrl: String,
+        bearerToken: String?
+    ): Result<PracticeBalanceDto> = safeCall {
+        val response = buildApi(baseUrl).getPracticeBalance(buildAuthHeader(baseUrl, bearerToken))
+        if (response.isSuccessful && response.body() != null) {
+            response.body()!!
+        } else {
+            throw IllegalStateException("Practice balance HTTP ${response.code()}")
         }
     }
 
