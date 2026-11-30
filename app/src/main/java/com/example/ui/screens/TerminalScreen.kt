@@ -72,6 +72,7 @@ import com.example.ui.components.CandlestickChartPanel
 import com.example.ui.components.MultiTimeframeIntelligenceCard
 import com.example.ui.components.SimulatorReplayBarCard
 import com.example.ui.theme.LocalTradingColors
+import com.example.viewmodel.TerminalLogLevel
 import com.example.viewmodel.TerminalUiState
 
 @Composable
@@ -99,7 +100,9 @@ fun TerminalScreen(
     modifier: Modifier = Modifier,
     backendConnectorName: String = "",
     backendCapabilities: List<String> = emptyList(),
-    onRefreshCripsyMarketData: () -> Unit = {}
+    onRefreshCripsyMarketData: () -> Unit = {},
+    onSetTerminalLogLevel: (TerminalLogLevel) -> Unit = {},
+    onClearTerminalLogs: () -> Unit = {}
 ) {
     val tradingColors = LocalTradingColors.current
     val isCripsyConnector = backendConnected && backendConnectorName.contains("cripsy", ignoreCase = true)
@@ -1076,6 +1079,100 @@ fun TerminalScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            val visibleLogs = terminalState.terminalLogs
+                .filter { it.level.priority >= terminalState.terminalLogLevel.priority }
+                .takeLast(80)
+                .asReversed()
+            Surface(
+                color = tradingColors.surfaceElevated,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, tradingColors.cardBorder),
+                modifier = Modifier.fillMaxWidth().testTag("terminal_log_panel")
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("TERMINAL LOG • LOCAL", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tradingColors.cyan)
+                            Text("${terminalState.terminalLogs.size} events • memory buffer 300", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(
+                            onClick = onClearTerminalLogs,
+                            enabled = terminalState.terminalLogs.isNotEmpty(),
+                            modifier = Modifier.testTag("terminal_log_clear")
+                        ) {
+                            Text("Clear")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TerminalLogLevel.entries.forEach { level ->
+                            FilterChip(
+                                selected = terminalState.terminalLogLevel == level,
+                                onClick = { onSetTerminalLogLevel(level) },
+                                label = { Text(level.label) },
+                                modifier = Modifier.testTag("terminal_log_level_${level.name.lowercase()}")
+                            )
+                        }
+                    }
+                    if (visibleLogs.isEmpty()) {
+                        Text(
+                            "ไม่มี Log ในระดับที่เลือก",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        visibleLogs.forEach { entry ->
+                            val tint = when (entry.level) {
+                                TerminalLogLevel.DEBUG -> MaterialTheme.colorScheme.onSurfaceVariant
+                                TerminalLogLevel.INFO -> tradingColors.cyan
+                                TerminalLogLevel.WARNING -> tradingColors.warning
+                                TerminalLogLevel.ERROR -> tradingColors.bearish
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth().testTag("terminal_log_entry_${entry.id}"),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault())
+                                            .format(java.util.Date(entry.timestampMillis)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                    )
+                                    Text(
+                                        "${entry.level.label} • ${entry.source}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tint,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    entry.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                )
+                            }
                         }
                     }
                 }
