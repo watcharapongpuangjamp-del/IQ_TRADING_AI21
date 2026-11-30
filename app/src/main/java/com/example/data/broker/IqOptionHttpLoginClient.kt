@@ -94,7 +94,7 @@ class IqOptionHttpLoginClient(
             // Do not surface raw exception text: it can contain request details.
             Result.Rejected(0, "NETWORK_ERROR")
         } finally {
-            passwordValue.toCharArray().fill('\u0000')
+            // The mutable caller-owned password array is wiped by PracticeAccountController.
         }
     }
 
