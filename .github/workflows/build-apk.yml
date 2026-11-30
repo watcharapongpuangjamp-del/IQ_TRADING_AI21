@@ -12,6 +12,7 @@ on:
     branches:
       - main
       - master
+      - feature/cripsy-practice-balance-phase-b2
   workflow_dispatch:
     inputs:
       run_tests:
