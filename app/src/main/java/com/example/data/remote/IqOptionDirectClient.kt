@@ -692,8 +692,12 @@ object IqOptionProtocolCodec {
 
         val won = winStr == "win"
         val isDraw = winStr == "equal"
+        // A winning result without broker-returned payout is not enough to
+        // calculate realized PnL. Keep it unresolved instead of assuming a
+        // fixed payout percentage that may differ by asset or contract.
+        if (won && winAmount <= 0.0) return null
         val rawPnl = when {
-            won -> if (winAmount > 0.0) winAmount - invested else invested * 0.85
+            won -> winAmount - invested
             isDraw -> 0.0
             else -> -invested
         }
