@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.connectors.http_broker import HttpBrokerConnector
 from app.connectors.cripsy_native import CripsyPracticeConnector
+from app.connectors.cripsy_native import CripsyPracticeConnector
 from app.connectors.iqoption_broker import (
     IQOptionAuthError,
     IQOptionBrokerConnector,
@@ -66,6 +67,7 @@ from app.schemas import (
     OrderSubmitRequest,
     OrderSubmitResponse,
     PracticeLoginRequest,
+    PracticeBalanceResponse,
     PracticeSessionResponse,
     PromoteModelRequest,
     ReconcileSummaryResponse,
@@ -195,6 +197,26 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             live_authorized=bool(connector.live_authorized and settings.allow_live_trading),
             execution_mode=mode,
         )
+
+    @application.get(
+        "/api/v1/account/balance",
+        response_model=PracticeBalanceResponse,
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Account"],
+    )
+    async def get_account_balance() -> PracticeBalanceResponse:
+        if not isinstance(connector, CripsyPracticeConnector):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Practice balance snapshot is only available for the Cripsy native connector.",
+            )
+        try:
+            snapshot = await connector.get_balance_snapshot()
+            return PracticeBalanceResponse(**snapshot)
+        except (ConnectionError, PermissionError) as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except (TypeError, ValueError, KeyError) as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cripsy returned invalid Practice balance metadata.") from exc
 
     @application.get(
         "/api/v1/candles",
