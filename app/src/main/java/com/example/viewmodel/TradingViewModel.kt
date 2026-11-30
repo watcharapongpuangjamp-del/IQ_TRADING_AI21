@@ -370,7 +370,7 @@ class TradingViewModel(
                                         markSavedTimestamp = true
                                     )
                                     _livePracticeSession.value = savedSession.copy(
-                                        isAuthenticated = currentSession.isAuthenticated,
+                                        isAuthenticated = savedSession.isAuthenticated,
                                         connected = true,
                                         connectorName = "IQ Option Practice (Real)",
                                         practiceBalance = outcome.balanceInfo.amount,
