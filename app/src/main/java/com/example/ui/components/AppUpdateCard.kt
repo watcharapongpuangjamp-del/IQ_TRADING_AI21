@@ -42,6 +42,19 @@ fun AppUpdateCard() {
     var verifiedApk by remember { mutableStateOf<File?>(null) }
     var status by remember { mutableStateOf("กดตรวจสอบเพื่อค้นหาเวอร์ชันล่าสุดจาก GitHub Stable Release") }
 
+    LaunchedEffect(Unit) {
+        checking = true
+        when (val result = manager.checkForUpdate()) {
+            is UpdateCheckResult.Available -> {
+                updateInfo = result.info
+                status = "พบเวอร์ชันใหม่จาก GitHub Stable Release"
+            }
+            UpdateCheckResult.UpToDate -> status = "แอปเป็นเวอร์ชันล่าสุดแล้ว"
+            is UpdateCheckResult.Failed -> status = "ตรวจสอบอัตโนมัติไม่สำเร็จ: ${result.message}"
+        }
+        checking = false
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(16.dp),
