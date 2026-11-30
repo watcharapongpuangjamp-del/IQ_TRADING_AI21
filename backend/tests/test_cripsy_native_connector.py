@@ -47,6 +47,13 @@ class FakeClient:
     def ticks(self, symbol, seconds=2.0):
         return [{"price": 1.12345, "bid": 1.1234, "ask": 1.1235, "at_ms": 1_700_000_000_123}]
 
+    def buy(self, symbol, amount, direction, minutes):
+        self.last_buy = (symbol, amount, direction, minutes)
+        return "broker-order-123"
+
+    def result(self, order_id):
+        return getattr(self, "order_result", "Pending")
+
     def close(self):
         self.closed = True
 
@@ -68,7 +75,7 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
         self.assertTrue(asyncio.run(connector.connect()))
         self.assertTrue(connector.connected)
         self.assertFalse(connector.live_authorized)
-        self.assertNotIn("DEMO_ORDERS", connector.get_capabilities())
+        self.assertIn("DEMO_ORDERS", connector.get_capabilities())
         self.assertEqual(asyncio.run(connector.get_balance()), 1234.5)
         asyncio.run(connector.disconnect())
         self.assertTrue(self.client.closed)
@@ -167,10 +174,46 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             asyncio.run(connector.get_market_data("EURUSD"))
 
-    def test_order_submission_is_disabled_in_phase_a(self):
+    def test_practice_classic_order_uses_native_buy_and_returns_pending_ack(self):
         connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        result = asyncio.run(connector.submit_order("EURUSD-OTC", "1m", "CALL", 1.0, 60, "corr-1"))
+        self.assertEqual(self.client.last_buy, ("EURUSD-OTC", 1.0, "call", 1))
+        self.assertEqual(result.lifecycle_state, "PENDING")
+        self.assertEqual(result.broker_order_id, "broker-order-123")
+        self.assertIn("broker-order-123", connector._orders)
+        asyncio.run(connector.disconnect())
+
+    def test_practice_order_rejects_account_switch_before_submission(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        self.client.account_type = "Real"
         with self.assertRaises(PermissionError):
-            asyncio.run(connector.submit_order("EURUSD", "1m", "CALL", 1.0, 60))
+            asyncio.run(connector.submit_order("EURUSD-OTC", "1m", "CALL", 1.0, 60))
+        self.assertFalse(hasattr(self.client, "last_buy"))
+        asyncio.run(connector.disconnect())
+
+    def test_practice_order_rejects_non_open_asset_and_invalid_expiry(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        self.client.asset_status = lambda symbol: "Closed"
+        with self.assertRaises(PermissionError):
+            asyncio.run(connector.submit_order("EURUSD-OTC", "1m", "CALL", 1.0, 60))
+        with self.assertRaises(ValueError):
+            asyncio.run(connector.submit_order("EURUSD-OTC", "1m", "PUT", 1.0, 75))
+        asyncio.run(connector.disconnect())
+
+    def test_practice_settlement_uses_native_result_and_real_payout_metadata(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        asyncio.run(connector.submit_order("EURUSD-OTC", "1m", "PUT", 2.0, 60))
+        self.client.order_result = "Win"
+        result = asyncio.run(connector.get_settlement_result("broker-order-123"))
+        self.assertEqual(result.lifecycle_state, "SETTLED")
+        self.assertEqual(result.settlement_outcome, "WON")
+        self.assertEqual(result.pnl, 1.74)
+        self.assertEqual(result.exit_price, 0.0)
+        asyncio.run(connector.disconnect())
 
 
 if __name__ == "__main__":
