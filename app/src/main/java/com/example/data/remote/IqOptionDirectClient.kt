@@ -80,7 +80,10 @@ data class IqOptionSettlement(
     val isDraw: Boolean,
     val pnl: Double,
     val entryPrice: Double,
-    val exitPrice: Double
+    val exitPrice: Double,
+    // Optional broker-returned metadata. Null means the broker response did not provide it.
+    val brokerExpiryEpochSec: Long? = null,
+    val brokerOptionTypeId: Int? = null
 )
 
 sealed interface IqOptionAuthOutcome {
@@ -695,6 +698,13 @@ object IqOptionProtocolCodec {
             else -> -invested
         }
         val roundedPnl = (rawPnl * 100.0).roundToLong() / 100.0
+        // These fields are optional and are treated as broker-confirmed only when
+        // explicitly present in the settlement payload. Never substitute the
+        // locally requested expiry or option type here.
+        val brokerExpiryEpochSec = resultObj.optLong("expired", 0L)
+            .takeIf { it > 0L }
+        val brokerOptionTypeId = resultObj.optInt("option_type_id", 0)
+            .takeIf { it > 0 }
 
         return IqOptionSettlement(
             optionId = optId,
@@ -702,7 +712,9 @@ object IqOptionProtocolCodec {
             isDraw = isDraw,
             pnl = roundedPnl,
             entryPrice = entryP,
-            exitPrice = exitP
+            exitPrice = exitP,
+            brokerExpiryEpochSec = brokerExpiryEpochSec,
+            brokerOptionTypeId = brokerOptionTypeId
         )
     }
 
