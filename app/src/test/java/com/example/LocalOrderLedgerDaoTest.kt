@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.LocalOrderIntentEntity
 import com.example.data.local.LocalOrderLedgerDao
+import com.example.data.local.LocalOrderExecutionCoordinator
 import com.example.data.local.LocalOrderLifecycleEventEntity
 import com.example.data.local.LocalSettlementEvidenceEntity
 import com.example.data.local.TradingDatabase
@@ -94,6 +95,90 @@ class LocalOrderLedgerDaoTest {
         assertEquals(1L, dao.insertSettlementIgnore(settlement("evidence-1", "local-5", "broker-5")))
         assertEquals(-1L, dao.insertSettlementIgnore(settlement("evidence-2", "local-5", "broker-6")))
         assertEquals("broker-5", dao.getSettlement("local-5")?.brokerOrderId)
+    }
+
+
+    @Test
+    fun coordinatorRequiresStableIdempotencyKeyAndLocksRealMode() = runBlocking {
+        var idCounter = 0
+        val coordinator = LocalOrderExecutionCoordinator(
+            ledger = dao,
+            nowMillis = { 1_000L },
+            newId = { "generated-${++idCounter}" }
+        )
+
+        val first = coordinator.createIntent(
+            accountMode = "PRACTICE",
+            instrument = "EURUSD",
+            timeframe = "M1",
+            direction = "CALL",
+            amountMinor = 100,
+            currencyCode = "USD",
+            expirySeconds = 60,
+            strategyId = "strategy-test",
+            requestFingerprint = "request-1",
+            idempotencyKey = "stable-request-1"
+        )
+        assertNotNull(first)
+
+        val duplicate = coordinator.createIntent(
+            accountMode = "PRACTICE",
+            instrument = "EURUSD",
+            timeframe = "M1",
+            direction = "CALL",
+            amountMinor = 100,
+            currencyCode = "USD",
+            expirySeconds = 60,
+            strategyId = "strategy-test",
+            requestFingerprint = "request-1",
+            idempotencyKey = "stable-request-1"
+        )
+        assertNull(duplicate)
+
+        try {
+            coordinator.createIntent(
+                accountMode = "REAL",
+                instrument = "EURUSD",
+                timeframe = "M1",
+                direction = "CALL",
+                amountMinor = 100,
+                currencyCode = "USD",
+                expirySeconds = 60,
+                strategyId = "strategy-test",
+                requestFingerprint = "request-real",
+                idempotencyKey = "stable-real"
+            )
+            throw AssertionError("REAL mode must be rejected")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message!!.contains("REAL execution is locked"))
+        }
+    }
+
+    @Test
+    fun coordinatorPersistsBeforeSubmissionAndNeverRetriesUnknown() = runBlocking {
+        var idCounter = 0
+        val coordinator = LocalOrderExecutionCoordinator(
+            ledger = dao,
+            nowMillis = { 2_000L + idCounter },
+            newId = { "coordinator-id-${++idCounter}" }
+        )
+        val intent = coordinator.createIntent(
+            accountMode = "PRACTICE",
+            instrument = "EURUSD",
+            timeframe = "M1",
+            direction = "PUT",
+            amountMinor = 250,
+            currencyCode = "USD",
+            expirySeconds = 60,
+            strategyId = "strategy-test",
+            requestFingerprint = "request-uncertain",
+            idempotencyKey = "stable-uncertain"
+        )!!
+        assertEquals("INTENT_CREATED", dao.getIntent(intent.localOrderId)?.status)
+        assertTrue(coordinator.markSubmissionSent(intent.localOrderId))
+        assertTrue(coordinator.markSubmissionUnknown(intent.localOrderId, "socket timeout"))
+        assertFalse(coordinator.markSubmissionSent(intent.localOrderId))
+        assertEquals("UNKNOWN", dao.getIntent(intent.localOrderId)?.status)
     }
 
     private fun intent(localOrderId: String, idempotencyKey: String) = LocalOrderIntentEntity(
