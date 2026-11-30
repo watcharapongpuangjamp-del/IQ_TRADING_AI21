@@ -104,6 +104,11 @@ fun StrategyRiskScreen(
     var bbPeriod by remember(strategy.id, strategy.updatedAtMillis) { mutableIntStateOf(strategy.bbPeriod) }
     var bbStdDev by remember(strategy.id, strategy.updatedAtMillis) { mutableDoubleStateOf(strategy.bbStdDev) }
     var minConfidence by remember(strategy.id, strategy.updatedAtMillis) { mutableIntStateOf(strategy.minConfidence) }
+    var macdFast by remember(strategy.id, strategy.updatedAtMillis) { mutableIntStateOf(strategy.macdFast) }
+    var macdSlow by remember(strategy.id, strategy.updatedAtMillis) { mutableIntStateOf(strategy.macdSlow) }
+    var macdSignal by remember(strategy.id, strategy.updatedAtMillis) { mutableIntStateOf(strategy.macdSignal) }
+    var emergencyStopped by remember(riskPolicy.updatedAtMillis) { mutableStateOf(riskPolicy.emergencyStopped) }
+    var autoTradeEnabled by remember(riskPolicy.updatedAtMillis) { mutableStateOf(riskPolicy.autoTradeEnabled) }
 
     // Risk policy editable state
     var maxTradeAmount by remember(riskPolicy.updatedAtMillis) { mutableDoubleStateOf(riskPolicy.maxTradeAmount) }
@@ -125,6 +130,9 @@ fun StrategyRiskScreen(
         bbPeriod = strategy.bbPeriod
         bbStdDev = strategy.bbStdDev
         minConfidence = strategy.minConfidence
+        macdFast = strategy.macdFast
+        macdSlow = strategy.macdSlow
+        macdSignal = strategy.macdSignal
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -157,6 +165,9 @@ fun StrategyRiskScreen(
                 text = { Text("Backtest", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1) },
                 modifier = Modifier.testTag("tab_backtest_lab")
             )
+            Tab(selected = selectedTab == 4, onClick = { selectedTab = 4 },
+                text = { Text("DEV", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) },
+                modifier = Modifier.testTag("tab_development"))
         }
 
         LazyColumn(
@@ -478,7 +489,7 @@ fun StrategyRiskScreen(
                         onSelectMlModel = onSelectMlModel
                     )
                 }
-            } else {
+            } else if (selectedTab == 3) {
                 item {
                     BacktestLabPanel(
                         defaultInstrument = instrument,
@@ -487,6 +498,71 @@ fun StrategyRiskScreen(
                         isBusy = isBacktestBusy,
                         onRunBacktest = onRunBacktest
                     )
+                }
+
+            } else {
+                item {
+                    Surface(color = tradingColors.surfaceElevated, shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, tradingColors.warning.copy(alpha = 0.65f)),
+                        modifier = Modifier.fillMaxWidth().testTag("development_settings_panel")) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("DEVELOPMENT MODE", style = MaterialTheme.typography.titleLarge, color = tradingColors.warning, fontWeight = FontWeight.Bold)
+                            Text("แก้ไขพารามิเตอร์กลยุทธ์และ Risk ได้โดยตรง บันทึกลง SQLite ในเครื่อง")
+                            Text("INDICATORS", color = tradingColors.cyan, style = MaterialTheme.typography.titleMedium)
+                            LabeledSlider("MACD Fast", macdFast.toString(), macdFast.toFloat(), 2f..50f) { macdFast = it.roundToInt() }
+                            LabeledSlider("MACD Slow", macdSlow.toString(), macdSlow.toFloat(), 5f..100f) { macdSlow = it.roundToInt() }
+                            LabeledSlider("MACD Signal", macdSignal.toString(), macdSignal.toFloat(), 2f..50f) { macdSignal = it.roundToInt() }
+                            LabeledSlider("BB Period", bbPeriod.toString(), bbPeriod.toFloat(), 5f..50f) { bbPeriod = it.roundToInt() }
+                            LabeledSlider("RSI Period", rsiPeriod.toString(), rsiPeriod.toFloat(), 2f..50f) { rsiPeriod = it.roundToInt() }
+                            LabeledSlider("RSI Oversold", rsiOversold.toString(), rsiOversold.toFloat(), 5f..45f) { rsiOversold = it.roundToInt() }
+                            LabeledSlider("RSI Overbought", rsiOverbought.toString(), rsiOverbought.toFloat(), 55f..95f) { rsiOverbought = it.roundToInt() }
+                            LabeledSlider("EMA Fast", emaFast.toString(), emaFast.toFloat(), 2f..50f) { emaFast = it.roundToInt() }
+                            LabeledSlider("EMA Slow", emaSlow.toString(), emaSlow.toFloat(), 5f..200f) { emaSlow = it.roundToInt() }
+                            LabeledSlider("Min Confidence", minConfidence.toString(), minConfidence.toFloat(), 50f..99f) { minConfidence = it.roundToInt() }
+                            LabeledSlider("Max Trade Amount", maxTradeAmount.toString(), maxTradeAmount.toFloat(), 1f..1000f) { maxTradeAmount = it.toDouble() }
+                            LabeledSlider("Max Daily Loss", maxDailyLoss.toString(), maxDailyLoss.toFloat(), 1f..10000f) { maxDailyLoss = it.toDouble() }
+                            LabeledSlider("Max Consecutive Losses", maxConsecutiveLosses.toString(), maxConsecutiveLosses.toFloat(), 1f..20f) { maxConsecutiveLosses = it.roundToInt() }
+                            LabeledSlider("Max Daily Trades", maxDailyTrades.toString(), maxDailyTrades.toFloat(), 1f..300f) { maxDailyTrades = it.roundToInt() }
+                            LabeledSlider("Max Exposure", maxPortfolioExposure.toString(), maxPortfolioExposure.toFloat(), 1f..20000f) { maxPortfolioExposure = it.toDouble() }
+                            LabeledSlider("Cooldown Minutes", cooldownMinutes.toString(), cooldownMinutes.toFloat(), 0f..240f) { cooldownMinutes = it.roundToInt() }
+                            OutlinedTextField(value = durationInput, onValueChange = { if (it.length <= 5 && it.all(Char::isDigit)) durationInput = it },
+                                label = { Text("Duration / Expiry (seconds)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true, modifier = Modifier.fillMaxWidth().testTag("dev_duration_input"))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                Text("Emergency Stop", modifier = Modifier.weight(1f))
+                                Switch(checked = emergencyStopped, onCheckedChange = { emergencyStopped = it })
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                Text("Auto Trade Enabled", modifier = Modifier.weight(1f))
+                                Switch(checked = autoTradeEnabled, onCheckedChange = { autoTradeEnabled = it })
+                            }
+                            Button(onClick = {
+                                onSaveStrategy(strategy.copy(expirySeconds = durationInput.toIntOrNull()?.coerceIn(60, 3600) ?: strategy.expirySeconds,
+                                    macdFast = macdFast, macdSlow = macdSlow, macdSignal = macdSignal, bbPeriod = bbPeriod,
+                                    rsiPeriod = rsiPeriod, rsiOversold = rsiOversold, rsiOverbought = rsiOverbought,
+                                    emaFast = emaFast, emaSlow = emaSlow, minConfidence = minConfidence))
+                                onSaveRiskPolicy(riskPolicy.copy(maxTradeAmount = maxTradeAmount, maxDailyLoss = maxDailyLoss,
+                                    maxConsecutiveLosses = maxConsecutiveLosses, maxDailyTrades = maxDailyTrades,
+                                    maxPortfolioExposure = maxPortfolioExposure, cooldownMinutes = cooldownMinutes,
+                                    emergencyStopped = emergencyStopped, autoTradeEnabled = autoTradeEnabled))
+                            }, modifier = Modifier.fillMaxWidth().height(50.dp).testTag("dev_save_all")) {
+                                Text("SAVE ALL DEVELOPMENT SETTINGS", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(onClick = {
+                                strategyName = "EMA-RSI Momentum"; tradeAmount = 25.0; durationInput = "900"
+                                rsiPeriod = 14; rsiOversold = 30; rsiOverbought = 70; emaFast = 9; emaSlow = 21
+                                macdFast = 12; macdSlow = 26; macdSignal = 9; bbPeriod = 20; bbStdDev = 2.0; minConfidence = 65
+                                maxTradeAmount = 100.0; maxDailyLoss = 250.0; maxConsecutiveLosses = 3; maxDailyTrades = 30
+                                maxPortfolioExposure = 500.0; cooldownMinutes = 15; emergencyStopped = false; autoTradeEnabled = false
+                                onSaveStrategy(strategy.copy(name = "EMA-RSI Momentum", tradeAmount = 25.0, expirySeconds = 900,
+                                    rsiPeriod = 14, rsiOversold = 30, rsiOverbought = 70, emaFast = 9, emaSlow = 21,
+                                    macdFast = 12, macdSlow = 26, macdSignal = 9, bbPeriod = 20, bbStdDev = 2.0, minConfidence = 65))
+                                onSaveRiskPolicy(riskPolicy.copy(maxTradeAmount = 100.0, maxDailyLoss = 250.0, maxConsecutiveLosses = 3,
+                                    maxDailyTrades = 30, maxPortfolioExposure = 500.0, cooldownMinutes = 15,
+                                    emergencyStopped = false, autoTradeEnabled = false))
+                            }, modifier = Modifier.fillMaxWidth().height(50.dp).testTag("dev_reset_defaults")) { Text("RESET TO DEFAULT") }
+                        }
+                    }
                 }
             }
         }
