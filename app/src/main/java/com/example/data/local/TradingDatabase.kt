@@ -218,6 +218,7 @@ interface TradingDao {
 )
 abstract class TradingDatabase : RoomDatabase() {
     abstract fun tradingDao(): TradingDao
+    abstract fun localOrderLedgerDao(): LocalOrderLedgerDao
 
     companion object {
         const val DATABASE_NAME = "iq_trading_local_cache.db"
