@@ -277,7 +277,19 @@ class TradingViewModel(
     }
 
     fun logTerminal(level: TerminalLogLevel, category: String, message: String, details: String? = null) {
-        viewModelScope.launch { localRepository.appendTerminalLog(currentUserId, level, category, message, details) }
+        viewModelScope.launch {
+            localRepository.appendTerminalLog(currentUserId, level, category, message, details)
+            val prefs = terminalLogPreferences.value
+            val threshold = TerminalLogLevel.safeValueOf(prefs?.minimumLevel)
+            if (prefs?.notificationsEnabled != false && level.rank >= threshold.rank && level.rank >= TerminalLogLevel.WARNING.rank) {
+                val body = details?.takeIf { it.isNotBlank() } ?: message
+                if (level == TerminalLogLevel.ERROR || level == TerminalLogLevel.CRITICAL) {
+                    notificationHelper.notifyRiskAlert("[${level.label}] $category", body)
+                } else {
+                    notificationHelper.notifySignal("[${level.label}] $category", body)
+                }
+            }
+        }
     }
 
     private val _analyticsModeFilter = MutableStateFlow("SIMULATION")
@@ -1567,6 +1579,7 @@ class TradingViewModel(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Execution pipeline error", e)
+            logTerminal(TerminalLogLevel.ERROR, "EXECUTION", "Execution pipeline exception", SecretRedactor.redact(e.localizedMessage))
             finishPipeline(ExecutionStage.IDLE, "เกิดข้อผิดพลาดในวงจรคำสั่ง: ${e.localizedMessage}")
         } finally {
             _terminalState.update { it.copy(isOrderInFlight = false) }
@@ -3004,6 +3017,12 @@ class TradingViewModel(
     }
 
     private fun finishPipeline(stage: ExecutionStage, message: String) {
+        val level = when {
+            message.contains("ไม่สำเร็จ") || message.contains("ผิดพลาด") || message.contains("ปฏิเสธ") -> TerminalLogLevel.ERROR
+            message.contains("ระงับ") || message.contains("ไม่พร้อม") || message.contains("ค้าง") -> TerminalLogLevel.WARNING
+            else -> TerminalLogLevel.INFO
+        }
+        logTerminal(level, "EXECUTION", message)
         _terminalState.update {
             it.copy(executionStage = stage, isOrderInFlight = false, lastOrderFeedback = message)
         }
