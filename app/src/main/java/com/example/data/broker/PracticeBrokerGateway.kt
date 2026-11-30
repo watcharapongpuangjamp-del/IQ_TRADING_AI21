@@ -45,6 +45,22 @@ data class BrokerOrderRequest(
     val idempotencyKey: String
 )
 
+sealed interface BrokerOrderStatus {
+    data class Pending(val brokerOrderId: String, val observedAtMillis: Long) : BrokerOrderStatus
+    data class Settled(
+        val brokerOrderId: String,
+        val outcome: String,
+        val stakeMinor: Long,
+        val payoutMinor: Long,
+        val netPnlMinor: Long,
+        val currencyCode: String,
+        val settledAtMillis: Long,
+        val evidenceReference: String
+    ) : BrokerOrderStatus
+    data class Rejected(val brokerOrderId: String, val reason: String) : BrokerOrderStatus
+    data class Unknown(val brokerOrderId: String, val reason: String) : BrokerOrderStatus
+}
+
 sealed interface BrokerOrderSubmission {
     data class Accepted(
         val brokerOrderId: String,
@@ -83,6 +99,7 @@ interface PracticeBrokerGateway {
         count: Int
     ): List<BrokerCandle>
     suspend fun submitOrder(request: BrokerOrderRequest): BrokerOrderSubmission
+    suspend fun getOrderStatus(brokerOrderId: String): BrokerOrderStatus
     suspend fun disconnect()
 }
 
@@ -111,6 +128,12 @@ class UnavailablePracticeBrokerGateway : PracticeBrokerGateway {
         BrokerOrderSubmission.Rejected(
             reasonCode = "NATIVE_CONNECTOR_NOT_IMPLEMENTED",
             message = "Order submission is disabled until a verified PRACTICE session exists."
+        )
+
+    override suspend fun getOrderStatus(brokerOrderId: String): BrokerOrderStatus =
+        BrokerOrderStatus.Unknown(
+            brokerOrderId = brokerOrderId,
+            reason = "Native connector is unavailable; no broker status can be verified."
         )
 
     override suspend fun disconnect() = Unit
