@@ -104,6 +104,12 @@ jobs:
             echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Require stable signing key for tagged releases
+        if: startsWith(github.ref, 'refs/tags/v') && steps.release_keystore.outputs.configured != 'true'
+        run: |
+          echo "::error::Stable release requires RELEASE_KEYSTORE_BASE64, STORE_PASSWORD and KEY_PASSWORD secrets."
+          exit 1
+
       - name: Build Signed Release APK
         if: ${{ steps.release_keystore.outputs.configured == 'true' }}
         env:
