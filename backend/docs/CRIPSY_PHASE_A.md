@@ -8,6 +8,8 @@ This branch introduces the pinned Cripsy 0.3.1 native dependency and a **read-on
 - Uses the official Python binding: `Client.connect_iqoption(email, password, practice=True)`.
 - Verifies both `session().account_type` and `balance().account_type` equal `Practice`; unknown, Real, missing, or malformed values fail closed.
 - Reads the Broker balance and native candles; maps Cripsy's candle epoch seconds to the backend's millisecond timestamp convention.
+- Uses timeout shielding for the blocking native login and schedules late Client cleanup if login exceeds the configured timeout.
+- Does not fabricate bid/ask from candle close; `get_market_data()` remains unavailable until a documented quote contract is integrated.
 - Does not synthesize balance, candles, order IDs, or settlement outcomes.
 - Does not advertise DEMO order capability. Order submission and reconciliation are deliberately disabled in Phase A.
 - Adds isolated adapter tests with a fake binding; no broker credentials or network calls are required.
