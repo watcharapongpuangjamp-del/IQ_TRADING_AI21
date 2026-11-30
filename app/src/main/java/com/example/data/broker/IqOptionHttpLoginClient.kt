@@ -89,8 +89,6 @@ class IqOptionHttpLoginClient(
         } catch (error: IOException) {
             // Do not surface raw exception text: it can contain request details.
             Result.Rejected(0, "NETWORK_ERROR")
-        } finally {
-            // The mutable caller-owned password array is wiped by PracticeAccountController.
         }
     }
 
