@@ -353,6 +353,7 @@ class CripsyPracticeConnector(BrokerConnector):
             entry_price=entry_price,
             message="Cripsy acknowledged Practice order; awaiting broker settlement event.",
             correlation_id=correlation_id,
+            payout_percent=float(payout["profit_percent"]),
         )
 
     async def _read_order_outcome(self, order_id: str) -> str:
@@ -374,6 +375,30 @@ class CripsyPracticeConnector(BrokerConnector):
             # Current ledger does not model refunded/equal outcomes distinctly.
             return "UNKNOWN"
         return "UNKNOWN"
+
+    def restore_order_metadata(
+        self, order_id: str, *, instrument: str, amount: float, direction: str,
+        expiry_seconds: int, entry_price: float, payout_percent: float,
+        correlation_id: Optional[str] = None,
+    ) -> None:
+        """Restore settlement inputs from the durable SQLite order ledger."""
+        amount_value = self._finite_number(amount, "restored order amount")
+        entry_value = self._finite_number(entry_price, "restored entry price")
+        payout_value = self._finite_number(payout_percent, "restored payout percent")
+        if amount_value <= 0 or entry_value <= 0 or not 0 <= payout_value <= 100:
+            raise ValueError("Persisted Cripsy order metadata is invalid; settlement remains UNKNOWN.")
+        if direction.upper() not in {"CALL", "PUT"} or expiry_seconds < 60 or expiry_seconds > 3600 or expiry_seconds % 60:
+            raise ValueError("Persisted Cripsy order contract is invalid; settlement remains UNKNOWN.")
+        self._orders[str(order_id)] = {
+            "instrument": instrument,
+            "amount": amount_value,
+            "direction": direction.upper(),
+            "expiry_seconds": int(expiry_seconds),
+            "entry_price": entry_value,
+            "payout_percent": payout_value,
+            "balance_id": None,
+            "correlation_id": correlation_id,
+        }
 
     async def get_order_status(self, order_id: str) -> ConnectorOrderResult:
         outcome = await self._read_order_outcome(order_id)
