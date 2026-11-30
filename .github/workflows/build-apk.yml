@@ -14,7 +14,6 @@ on:
       - master
       - feature/cripsy-practice-balance-phase-b2
       - feature/cripsy-market-data-api-phase-b3
-      - feature/cripsy-practice-orders-phase-c1
   workflow_dispatch:
     inputs:
       run_tests:
