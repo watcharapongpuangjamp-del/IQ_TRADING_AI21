@@ -504,7 +504,7 @@ fun TerminalScreen(
                         val selected = spec.symbol == terminalState.selectedInstrument
                         FilterChip(
                             selected = selected,
-                            enabled = !isCripsyReadOnly,
+                            enabled = !isCripsyConnector && !isCripsyReadOnly,
                             onClick = { onSelectInstrument(spec.symbol) },
                             label = {
                                 Text(
