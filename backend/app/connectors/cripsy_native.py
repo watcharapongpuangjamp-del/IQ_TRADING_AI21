@@ -343,6 +343,7 @@ class CripsyPracticeConnector(BrokerConnector):
             "instrument": instrument,
             "amount": float(amount),
             "direction": direction.upper(),
+            "expiry_seconds": int(expiry_seconds),
             "entry_price": entry_price,
             "payout_percent": float(payout["profit_percent"]),
             "balance_id": int(snapshot["balance_id"]),
