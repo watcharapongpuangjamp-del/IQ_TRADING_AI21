@@ -1190,24 +1190,31 @@ class TradingEnginesUnitTest {
 
         assertEquals(listOf(1, 76), codec.candidateActiveIds("EUR/USD"))
 
-        // Chart timeframe supplies a preferred duration, but the execution policy
-        // resolves only to a broker-verified duration. Current Binary capability is 900s.
-        for (chartTimeframeExpiry in listOf(60, 300, 900)) {
-            val selectedDuration = codec.selectDurationSeconds(
-                mode = com.example.model.TradingInvestmentMode.BINARY,
-                preferredDurationSeconds = chartTimeframeExpiry,
-                confidenceScore = 74,
-                marketRegime = "TRENDING_DOWN"
-            )
-            assertEquals(900, selectedDuration)
-            assertEquals(
-                900,
-                codec.requestedExpirySecondsForMode(
-                    com.example.model.TradingInvestmentMode.BINARY,
-                    selectedDuration
+        // Binary execution must fail closed for unverified durations.
+        for (unsupportedDuration in listOf(60, 300)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                codec.selectDurationSeconds(
+                    mode = com.example.model.TradingInvestmentMode.BINARY,
+                    preferredDurationSeconds = unsupportedDuration,
+                    confidenceScore = 74,
+                    marketRegime = "TRENDING_DOWN"
                 )
-            )
+            }
         }
+        val selectedDuration = codec.selectDurationSeconds(
+            mode = com.example.model.TradingInvestmentMode.BINARY,
+            preferredDurationSeconds = 900,
+            confidenceScore = 74,
+            marketRegime = "TRENDING_DOWN"
+        )
+        assertEquals(900, selectedDuration)
+        assertEquals(
+            900,
+            codec.requestedExpirySecondsForMode(
+                com.example.model.TradingInvestmentMode.BINARY,
+                selectedDuration
+            )
+        )
 
         for (deferredMode in listOf(
             com.example.model.TradingInvestmentMode.BLITZ,
