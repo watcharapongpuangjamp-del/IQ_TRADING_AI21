@@ -372,7 +372,12 @@ class CripsyPracticeConnector(BrokerConnector):
     async def _read_order_outcome(self, order_id: str) -> str:
         client = self._require_client()
         await self.get_balance_snapshot()
-        raw = await asyncio.to_thread(client.result, order_id)
+        # Cripsy result() only reads the event-fed local cache. It does not
+        # wait for IQ Option to publish OrderClosed, so polling it alone can
+        # leave settled orders stuck at Pending indefinitely. wait_result()
+        # subscribes to the broker event stream for this order, then falls
+        # back to the same cache when its bounded wait expires.
+        raw = await asyncio.to_thread(client.wait_result, order_id, 0.25)
         raw_value = str(raw).strip().lower()
         # Strip any enum namespace and payload before classifying the outcome.
         # For example: "Result.Win(0.87)" -> "win". Splitting the whole
