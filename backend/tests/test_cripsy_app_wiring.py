@@ -77,7 +77,7 @@ class CripsyAppWiringTests(unittest.TestCase):
         settings = Settings(broker_adapter="unknown-adapter", allow_live_trading=False)
         app = create_app(custom_settings=settings)
 
-        self.assertEqual(app.state.connector.name, "Local Simulation Engine")
+        self.assertEqual(app.state.connector.name, "simulation_connector")
 
 
 if __name__ == "__main__":
