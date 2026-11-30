@@ -1202,7 +1202,7 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
     private val terminalLogPreferences = mutableMapOf<String, com.example.data.local.TerminalLogPreferencesEntity>()
 
     override fun observeTerminalLogs(userId: String) =
-        kotlinx.coroutines.flow.flowOf(terminalLogs.filter { it.userId == userId }.sortedByDescending { it.timestampMillis }.take(300))
+        kotlinx.coroutines.flow.flowOf(terminalLogs.filter { it.userId == userId }.sortedByDescending { it.timestampMillis }.take(1000))
 
     override suspend fun insertTerminalLog(entry: com.example.data.local.TerminalLogEntity) {
         terminalLogs.removeAll { it.id == entry.id }
