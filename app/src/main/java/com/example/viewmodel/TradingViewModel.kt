@@ -1527,7 +1527,6 @@ class TradingViewModel(
                 }
                 val acceptedAtEpochSec = System.currentTimeMillis() / 1000L
                 val expectedRemainingSec = (ack.expiresAtSec - acceptedAtEpochSec).coerceAtLeast(0L)
-                val expectedElapsedSec = (executionExpirySeconds - expectedRemainingSec).coerceAtLeast(0)
                 appendTerminalLog(
                     TerminalLogLevel.INFO,
                     "ORDER_ACCEPTED",
