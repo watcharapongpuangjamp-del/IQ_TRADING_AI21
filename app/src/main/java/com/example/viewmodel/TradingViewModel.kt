@@ -562,12 +562,13 @@ class TradingViewModel(
         _terminalState.update { it.copy(tradingInvestmentMode = mode) }
         viewModelScope.launch {
             val current = activeStrategy()
+            val selectedExpiry = _terminalState.value.selectedTimeframe.defaultExpirySec
             val newExpiry = when (mode) {
-                // The verified Turbo expiry calculator is minute-aligned; do not request an unverified 30s expiry.
+                // Blitz is a dedicated seconds-based product; classic products follow the selected timeframe.
                 TradingInvestmentMode.BLITZ -> 60
-                TradingInvestmentMode.BINARY -> 60
-                TradingInvestmentMode.DIGITAL -> 300
-                TradingInvestmentMode.FUTURE -> 900
+                TradingInvestmentMode.BINARY -> selectedExpiry
+                TradingInvestmentMode.DIGITAL -> selectedExpiry
+                TradingInvestmentMode.FUTURE -> selectedExpiry
             }
             localRepository.saveStrategy(current.copy(expirySeconds = newExpiry))
         }
@@ -1409,6 +1410,11 @@ class TradingViewModel(
                 TradingInvestmentMode.FUTURE -> _terminalState.value.selectedTimeframe.defaultExpirySec
             }
 
+            appendTerminalLog(
+                TerminalLogLevel.INFO,
+                "EXPIRY",
+                "Order contract request: mode=${investmentMode.name}, timeframe=${_terminalState.value.selectedTimeframe.code}, requested_expiry=${executionExpirySeconds}s"
+            )
             _terminalState.update { it.copy(executionStage = ExecutionStage.ORDER_SUBMISSION) }
             val sessionNow = practiceSession.value
             val isReplayActive = _terminalState.value.replayState?.active == true
