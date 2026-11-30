@@ -177,6 +177,7 @@ class TradingViewModel(
 
     private val simEngine = MarketSimulationEngine()
     private val pendingIqTrades = ConcurrentHashMap<String, PendingIqTradeMeta>()
+    private val iqSettlementWatchJobs = ConcurrentHashMap<String, Job>()
     private val _terminalState = MutableStateFlow(TerminalUiState())
     val terminalState: StateFlow<TerminalUiState> = _terminalState.asStateFlow()
 
@@ -353,6 +354,7 @@ class TradingViewModel(
                     }
                     if (savedOrders.isNotEmpty()) {
                         appendTerminalLog(TerminalLogLevel.WARNING, "PENDING_RECOVERY", "Restored ${savedOrders.size} unresolved IQ Option Practice orders from local SQLite; no new order was submitted")
+                        resumePendingIqSettlementWatchers()
                     }
                 }
                 .onFailure {
@@ -619,6 +621,7 @@ class TradingViewModel(
                         savedPassword = credentialVault.getPracticePassword()
                     )
                     if (reconn is IqOptionAuthOutcome.Success) {
+                        resumePendingIqSettlementWatchers()
                         localRepository.updateUserBalanceAndMode(
                             userId = currentUserId,
                             newBalance = reconn.balanceInfo.amount,
@@ -1626,7 +1629,7 @@ class TradingViewModel(
                     ExecutionStage.RESULT_VERIFICATION,
                     "เปิดออเดอร์ IQ Option Practice $routedLabel #${ack.brokerOrderId} แล้ว — รอผลหมดอายุ"
                 )
-                viewModelScope.launch { watchIqOptionSettlement(meta) }
+                startIqOptionSettlementWatcher(meta)
                 return
             }
 
@@ -2034,6 +2037,26 @@ class TradingViewModel(
                 }
             _terminalState.update { it.copy(isReconciling = false) }
         }
+    }
+
+    private fun resumePendingIqSettlementWatchers() {
+        if (!iqOptionClient.isConnected) return
+        pendingIqTrades.values.forEach(::startIqOptionSettlementWatcher)
+    }
+
+    private fun startIqOptionSettlementWatcher(meta: PendingIqTradeMeta) {
+        if (!iqOptionClient.isConnected || !pendingIqTrades.containsKey(meta.localTradeId)) return
+        if (iqSettlementWatchJobs.containsKey(meta.localTradeId)) return
+
+        val job = viewModelScope.launch {
+            try {
+                watchIqOptionSettlement(meta)
+            } finally {
+                iqSettlementWatchJobs.remove(meta.localTradeId)
+            }
+        }
+        val existing = iqSettlementWatchJobs.putIfAbsent(meta.localTradeId, job)
+        if (existing != null) job.cancel()
     }
 
     private suspend fun watchIqOptionSettlement(meta: PendingIqTradeMeta) {
