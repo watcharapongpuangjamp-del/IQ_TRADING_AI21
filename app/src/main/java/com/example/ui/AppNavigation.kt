@@ -350,6 +350,7 @@ private fun LocalTradingShell(
                                 backendConnectorName = backendHealth.connectorName,
                                 backendCapabilities = backendHealth.supportedCapabilities,
                                 onSelectInstrument = viewModel::selectInstrument,
+                                onRefreshCripsyMarketData = viewModel::refreshCripsyMarketData,
                                 onSelectTimeframe = viewModel::selectTimeframe,
                                 onSelectTradingInvestmentMode = viewModel::selectTradingInvestmentMode,
                                 onToggleAutoTrade = viewModel::toggleAutoTrade,
