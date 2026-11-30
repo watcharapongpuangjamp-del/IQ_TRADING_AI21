@@ -65,6 +65,7 @@ import com.example.model.SelectableMlModel
 import com.example.model.StrategyConfig
 import com.example.model.StreamTransportMode
 import com.example.model.Timeframe
+import com.example.model.TradingInvestmentMode
 import com.example.model.TradeDirection
 import com.example.model.UserProfile
 import com.example.ui.components.CandlestickChartPanel
@@ -82,6 +83,7 @@ fun TerminalScreen(
     backendConnected: Boolean,
     onSelectInstrument: (String) -> Unit,
     onSelectTimeframe: (Timeframe) -> Unit,
+    onSelectTradingInvestmentMode: (TradingInvestmentMode) -> Unit = {},
     onToggleAutoTrade: (Boolean) -> Unit,
     onManualTrade: (TradeDirection?) -> Unit,
     onEmergencyStop: () -> Unit,
@@ -334,6 +336,50 @@ fun TerminalScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // 1.8. Trading Investment Mode Selector (Blitz, Binary, Digital, Futures)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "โหมดการลงทุน: ${terminalState.tradingInvestmentMode.labelTh}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tradingColors.cyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = terminalState.tradingInvestmentMode.description,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TradingInvestmentMode.entries.forEach { mode ->
+                        val selected = mode == terminalState.tradingInvestmentMode
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectTradingInvestmentMode(mode) },
+                            label = { Text(mode.labelTh, style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = tradingColors.warningContainer,
+                                selectedLabelColor = tradingColors.warning
+                            ),
+                            modifier = Modifier.testTag("mode_${mode.code}")
+                        )
                     }
                 }
             }

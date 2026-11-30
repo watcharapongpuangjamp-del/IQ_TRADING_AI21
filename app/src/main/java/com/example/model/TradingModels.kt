@@ -69,6 +69,18 @@ enum class Timeframe(val code: String, val defaultExpirySec: Int) {
     }
 }
 
+enum class TradingInvestmentMode(val code: String, val labelTh: String, val description: String) {
+    BLITZ("BLITZ", "Blitz (30s-60s)", "การลงทุนระยะสั้นพิเศษ รวดเร็วสูง เหมาะกับตลาดผันผวน"),
+    BINARY("BINARY", "Binary Options", "ออปชันมาตรฐาน กำหนดเวลาหมดอายุชัดเจน"),
+    DIGITAL("DIGITAL", "Digital Options", "ออปชันพรีเมียม สไตรค์ไพรซ์ยืดหยุ่น กำไรสูง"),
+    FUTURE("FUTURE", "FX / CFD / Futures", "สัญญาซื้อขายล่วงหน้าและฟอเร็กซ์ระยะกลางถึงยาว");
+
+    companion object {
+        fun safeValueOf(raw: String?): TradingInvestmentMode =
+            entries.firstOrNull { it.name == raw || it.code == raw } ?: BINARY
+    }
+}
+
 enum class MarketRegime(val labelTh: String) {
     TRENDING_UP("แนวโน้มขาขึ้น"),
     TRENDING_DOWN("แนวโน้มขาลง"),

@@ -59,6 +59,7 @@ import com.example.model.StreamTransportMode
 import com.example.model.SystemDiagnosticsReport
 import com.example.model.TechnicalSnapshot
 import com.example.model.Timeframe
+import com.example.model.TradingInvestmentMode
 import com.example.model.TradeDirection
 import com.example.model.TradeRecord
 import com.example.model.TradeStatus
@@ -94,6 +95,7 @@ sealed interface LocalUiState<out T> {
 data class TerminalUiState(
     val selectedInstrument: String = "EUR/USD",
     val selectedTimeframe: Timeframe = Timeframe.M1,
+    val tradingInvestmentMode: TradingInvestmentMode = TradingInvestmentMode.BINARY,
     val candles: List<Candle> = emptyList(),
     val technicalSnapshot: TechnicalSnapshot? = null,
     val signalAnalysis: SignalAnalysis? = null,
@@ -446,6 +448,21 @@ class TradingViewModel(
             }
         }
         startMarketStream()
+    }
+
+    fun selectTradingInvestmentMode(mode: TradingInvestmentMode) {
+        _terminalState.update { it.copy(tradingInvestmentMode = mode) }
+        viewModelScope.launch {
+            val current = activeStrategy()
+            val newExpiry = when (mode) {
+                TradingInvestmentMode.BLITZ -> 30
+                TradingInvestmentMode.BINARY -> 60
+                TradingInvestmentMode.DIGITAL -> 300
+                TradingInvestmentMode.FUTURE -> 900
+            }
+            localRepository.saveStrategy(current.copy(expirySeconds = newExpiry))
+        }
+        _snackbarMessage.value = "เปลี่ยนโหมดการลงทุนเป็น ${mode.labelTh} แล้ว"
     }
 
     private fun startMarketStream() {

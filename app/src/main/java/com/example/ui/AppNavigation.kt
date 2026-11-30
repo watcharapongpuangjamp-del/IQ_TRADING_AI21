@@ -349,6 +349,7 @@ private fun LocalTradingShell(
                                 backendConnected = backendHealth.connected,
                                 onSelectInstrument = viewModel::selectInstrument,
                                 onSelectTimeframe = viewModel::selectTimeframe,
+                                onSelectTradingInvestmentMode = viewModel::selectTradingInvestmentMode,
                                 onToggleAutoTrade = viewModel::toggleAutoTrade,
                                 onManualTrade = viewModel::executeManualOrder,
                                 onEmergencyStop = viewModel::triggerEmergencyStop,
