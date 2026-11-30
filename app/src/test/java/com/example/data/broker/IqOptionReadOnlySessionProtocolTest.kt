@@ -3,6 +3,10 @@ package com.example.data.broker
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,6 +39,7 @@ class IqOptionReadOnlySessionProtocolTest {
     @Test
     fun profileParserSupportsNestedResultPayload() {
         val frame = JSONObject()
+            .put("name", "profile")
             .put(
                 "msg",
                 JSONObject().put(
@@ -51,8 +56,21 @@ class IqOptionReadOnlySessionProtocolTest {
     }
 
     @Test
+    fun rejectsUnexpectedMessageWhenParsingProfile() {
+        val frame = JSONObject()
+            .put("name", "timeSync")
+            .put("msg", 123456789)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            IqOptionReadOnlySessionProtocol.parseProfileMessage(frame)
+        }
+    }
+
+    @Test
     fun rejectsProfileWithoutPracticeBalance() {
         val frame = JSONObject().put(
+            "name", "profile"
+        ).put(
             "msg",
             JSONObject().put(
                 "balances",
@@ -69,6 +87,8 @@ class IqOptionReadOnlySessionProtocolTest {
     @Test
     fun rejectsAmbiguousMultiplePracticeBalances() {
         val frame = JSONObject().put(
+            "name", "profile"
+        ).put(
             "msg",
             JSONObject().put(
                 "balances",
@@ -87,6 +107,8 @@ class IqOptionReadOnlySessionProtocolTest {
     @Test
     fun parsesBalanceAmountAndCurrency() {
         val frame = JSONObject().put(
+            "name", "balances"
+        ).put(
             "msg",
             JSONArray().put(
                 JSONObject()
@@ -106,6 +128,8 @@ class IqOptionReadOnlySessionProtocolTest {
     @Test
     fun rejectsInvalidCurrencyInBalanceResponse() {
         val frame = JSONObject().put(
+            "name", "balances"
+        ).put(
             "msg",
             JSONArray().put(
                 JSONObject()
@@ -118,5 +142,51 @@ class IqOptionReadOnlySessionProtocolTest {
         assertThrows(IllegalArgumentException::class.java) {
             IqOptionReadOnlySessionProtocol.parseBalancesMessage(frame)
         }
+    }
+
+    @Test
+    fun rejectsUnexpectedMessageWhenParsingBalances() {
+        val frame = JSONObject()
+            .put("name", "profile")
+            .put("msg", JSONArray())
+
+        assertThrows(IllegalArgumentException::class.java) {
+            IqOptionReadOnlySessionProtocol.parseBalancesMessage(frame)
+        }
+    }
+
+    @Test
+    fun acceptsOnlyPositiveFiniteNumericTimeSync() {
+        val valid = JSONObject().put("name", "timeSync").put("msg", 1_800_000_000)
+        assertNotNull(IqOptionReadOnlySessionProtocol.parseTimeSyncTimestamp(valid))
+
+        val text = JSONObject().put("name", "timeSync").put("msg", "unknown")
+        val zero = JSONObject().put("name", "timeSync").put("msg", 0)
+        val negative = JSONObject().put("name", "timeSync").put("msg", -1)
+        val wrongEvent = JSONObject().put("name", "profile").put("msg", 1_800_000_000)
+
+        assertNull(IqOptionReadOnlySessionProtocol.parseTimeSyncTimestamp(text))
+        assertNull(IqOptionReadOnlySessionProtocol.parseTimeSyncTimestamp(zero))
+        assertNull(IqOptionReadOnlySessionProtocol.parseTimeSyncTimestamp(negative))
+        assertNull(IqOptionReadOnlySessionProtocol.parseTimeSyncTimestamp(wrongEvent))
+    }
+
+    @Test
+    fun detectsTerminalBrokerConnectionStatesCaseInsensitively() {
+        val authFailed = JSONObject().put(
+            "name", "connection-state"
+        ).put("msg", JSONObject().put("state", "AUTH_FAILED"))
+        val disconnected = JSONObject().put(
+            "name", "connection-state"
+        ).put("msg", JSONObject().put("state", "disconnected"))
+        val connected = JSONObject().put(
+            "name", "connection-state"
+        ).put("msg", JSONObject().put("state", "connected"))
+        val unrelated = JSONObject().put("name", "timeSync").put("msg", 123)
+
+        assertTrue(IqOptionReadOnlySessionProtocol.isTerminalConnectionState(authFailed))
+        assertTrue(IqOptionReadOnlySessionProtocol.isTerminalConnectionState(disconnected))
+        assertFalse(IqOptionReadOnlySessionProtocol.isTerminalConnectionState(connected))
+        assertFalse(IqOptionReadOnlySessionProtocol.isTerminalConnectionState(unrelated))
     }
 }
