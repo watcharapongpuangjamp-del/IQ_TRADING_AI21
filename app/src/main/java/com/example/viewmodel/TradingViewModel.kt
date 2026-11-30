@@ -278,11 +278,13 @@ class TradingViewModel(
 
     fun logTerminal(level: TerminalLogLevel, category: String, message: String, details: String? = null) {
         viewModelScope.launch {
-            localRepository.appendTerminalLog(currentUserId, level, category, message, details)
+            val safeMessage = SecretRedactor.redact(message)
+            val safeDetails = details?.let { SecretRedactor.redact(it) }
+            localRepository.appendTerminalLog(currentUserId, level, category, safeMessage, safeDetails)
             val prefs = terminalLogPreferences.value
             val threshold = TerminalLogLevel.safeValueOf(prefs?.minimumLevel)
             if (level == TerminalLogLevel.CRITICAL || (prefs?.notificationsEnabled != false && level.rank >= threshold.rank && level.rank >= TerminalLogLevel.WARNING.rank)) {
-                val body = details?.takeIf { it.isNotBlank() } ?: message
+                val body = safeDetails?.takeIf { it.isNotBlank() } ?: safeMessage
                 if (level == TerminalLogLevel.ERROR || level == TerminalLogLevel.CRITICAL) {
                     notificationHelper.notifyRiskAlert("[${level.label}] $category", body)
                 } else {
