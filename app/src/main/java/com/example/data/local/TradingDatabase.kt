@@ -254,9 +254,11 @@ interface TradingDao {
         LocalUserProfileEntity::class,
         LocalStrategyConfigEntity::class,
         LocalRiskPolicyEntity::class,
-        LocalDailySummaryEntity::class
+        LocalDailySummaryEntity::class,
+        TerminalLogEntity::class,
+        TerminalLogPreferencesEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class TradingDatabase : RoomDatabase() {
@@ -389,6 +391,14 @@ abstract class TradingDatabase : RoomDatabase() {
                 db.execSQL(
                     "ALTER TABLE `local_trade_logs` ADD COLUMN `marketRegime` TEXT NOT NULL DEFAULT 'UNKNOWN'"
                 )
+            }
+        }
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS terminal_logs (id TEXT NOT NULL PRIMARY KEY, userId TEXT NOT NULL, level TEXT NOT NULL, category TEXT NOT NULL, message TEXT NOT NULL, details TEXT, timestampMillis INTEGER NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_terminal_logs_userId_timestampMillis ON terminal_logs(userId, timestampMillis)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS terminal_log_preferences (userId TEXT NOT NULL PRIMARY KEY, minimumLevel TEXT NOT NULL DEFAULT 'INFO', notificationsEnabled INTEGER NOT NULL DEFAULT 1, updatedAtMillis INTEGER NOT NULL)")
             }
         }
 
