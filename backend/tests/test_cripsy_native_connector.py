@@ -193,6 +193,14 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
         self.assertFalse(hasattr(self.client, "last_buy"))
         asyncio.run(connector.disconnect())
 
+    def test_practice_order_rejects_stake_above_verified_balance(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        with self.assertRaisesRegex(ValueError, "exceeds.*Practice balance"):
+            asyncio.run(connector.submit_order("EURUSD-OTC", "1m", "CALL", 1234.51, 60))
+        self.assertFalse(hasattr(self.client, "last_buy"))
+        asyncio.run(connector.disconnect())
+
     def test_practice_order_rejects_non_open_asset_and_invalid_expiry(self):
         connector = CripsyPracticeConnector("practice@example.com", "secret")
         asyncio.run(connector.connect())
