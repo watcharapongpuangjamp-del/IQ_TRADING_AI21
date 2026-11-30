@@ -47,6 +47,16 @@ data class HealthResponseDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class PracticeBalanceDto(
+    val connected: Boolean,
+    val account_type: String,
+    val balance: Double,
+    val currency: String,
+    val balance_id: Long,
+    val source: String
+)
+
+@JsonClass(generateAdapter = true)
 data class CandleDto(
     val timestamp: Long,
     val open: Double,
