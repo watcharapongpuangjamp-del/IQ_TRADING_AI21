@@ -437,8 +437,7 @@ class TradingViewModel(
                 if (assets.isEmpty()) throw IllegalStateException("Broker returned an empty asset catalog.")
                 val selectedIsBrokerAsset = assets.any { it.symbol == instrument }
                 if (!selectedIsBrokerAsset) {
-                    val firstOpen = assets.firstOrNull { it.status.equals("Open", true) } ?: assets.first()
-                    _terminalState.update { it.copy(cripsyAssets = assets, cripsyMarketError = "Selected symbol is not in Broker catalog. Select a native symbol to continue.") }
+                    _terminalState.update { it.copy(cripsyAssets = assets, cripsyMarketError = "Selected symbol is not in Broker catalog. Select a native symbol to load live broker data.") }
                     return@launch
                 }
                 val status = backendClient.fetchBrokerAssetStatus(settings.backendBaseUrl, token, instrument).getOrNull()
@@ -482,6 +481,7 @@ class TradingViewModel(
             }
         }
         startMarketStream()
+        if (_backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) refreshCripsyMarketData()
     }
 
     fun selectTimeframe(timeframe: Timeframe) {
@@ -506,6 +506,7 @@ class TradingViewModel(
             }
         }
         startMarketStream()
+        if (_backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) refreshCripsyMarketData()
     }
 
     fun selectTradingInvestmentMode(mode: TradingInvestmentMode) {
@@ -647,6 +648,9 @@ class TradingViewModel(
                 _backendHealth.value = health
                 if (health.connected) {
                     transport = StreamTransportMode.FASTAPI_REST
+                    if (health.connectorName.contains("cripsy", ignoreCase = true)) {
+                        refreshCripsyMarketData()
+                    }
                     if (health.connectorName.contains("cripsy", ignoreCase = true) &&
                         "REAL_TIME_BALANCE" in health.supportedCapabilities
                     ) {
