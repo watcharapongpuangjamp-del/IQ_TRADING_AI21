@@ -47,8 +47,7 @@ data class LocalTradeCacheEntity(
     val confidenceScore: Int,
     val calibratedProbability: Double,
     val explanation: String,
-    val createdAtMillis: Long,
-    val syncedToCloud: Boolean = true
+    val createdAtMillis: Long
 )
 
 @Entity(tableName = "local_user_profiles")
