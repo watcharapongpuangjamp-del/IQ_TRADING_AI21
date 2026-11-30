@@ -1517,21 +1517,21 @@ class TradingViewModel(
                     return
                 }
 
-                // The open-option acknowledgement currently does not echo contract type or
-                // expiry. Log the submitted protocol type and locally calculated expiry as
-                // expected values, never as broker-confirmed metadata.
+                // open-option ACK confirms acceptance and order ID, but does not echo
+                // contract type or expiry. These are submitted/calculated values only.
                 val submittedContractLabel = when (ack.optionTypeId) {
                     3 -> "TURBO"
                     1 -> "BINARY"
+                    8 -> "DIGITAL"
                     else -> "UNKNOWN"
                 }
-                val expiryEpoch = ack.expiresAtSec
-                val secondsFromLocalClock = (expiryEpoch - System.currentTimeMillis() / 1000L)
-                    .coerceAtLeast(0L)
+                val acceptedAtEpochSec = System.currentTimeMillis() / 1000L
+                val expectedRemainingSec = (ack.expiresAtSec - acceptedAtEpochSec).coerceAtLeast(0L)
+                val expectedElapsedSec = (executionExpirySeconds - expectedRemainingSec).coerceAtLeast(0)
                 appendTerminalLog(
                     TerminalLogLevel.INFO,
-                    "BROKER_ACK",
-                    "Practice order accepted: broker_id=${ack.brokerOrderId}, requested_mode=${investmentMode.name}, submitted_option_type_id=${ack.optionTypeId}($submittedContractLabel), expected_expiry_epoch=$expiryEpoch, remaining_at_ack_local_clock=${secondsFromLocalClock}s; contract type/expiry are not echoed by open-option ACK"
+                    "ORDER_ACCEPTED",
+                    "Practice order accepted: broker_id=${ack.brokerOrderId}, requested_mode=${investmentMode.name}, submitted_option_type_id=${ack.optionTypeId}($submittedContractLabel), requested_expiry=${executionExpirySeconds}s, locally_calculated_expiry_epoch=${ack.expiresAtSec}, estimated_duration_at_acceptance=${expectedRemainingSec}s; Broker ACK does not confirm contract type/expiry"
                 )
 
                 val updatedPracticeBal = iqOptionClient.currentPracticeBalance
