@@ -2095,19 +2095,21 @@ class TradingViewModel(
             _snackbarMessage.value = _terminalState.value.lastOrderFeedback
             return false
         }
-        // Remove only after verification, and only if this exact pending item is still current.
+        // Claim this in-memory item first to prevent event/query races, but retain
+        // the durable SQLite recovery row until the local journal is safely settled.
         if (!pendingIqTrades.remove(meta.localTradeId, meta)) return false
-        localRepository.removePendingIqPracticeOrder(meta.localTradeId)
-            .onFailure {
-                appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_PERSIST", "Settlement completed but pending recovery row could not be removed for #${meta.brokerOrderId}: ${it.localizedMessage}")
-            }
 
         val finalStatus = when {
             settlement.isDraw -> TradeStatus.DRAW
             settlement.won -> TradeStatus.WON
             else -> TradeStatus.LOST
         }
-        localRepository.settleTrade(meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl)
+        val journalResult = localRepository.settleTrade(meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl)
+        if (journalResult.isFailure) {
+            pendingIqTrades[meta.localTradeId] = meta
+            appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_PERSIST", "Could not persist settlement for #${meta.brokerOrderId}; recovery marker retained: ${journalResult.exceptionOrNull()?.localizedMessage}")
+            return false
+        }
 
         val refreshedBal = iqOptionClient.refreshPracticeBalance().getOrNull()?.amount
             ?: (currentBalance() + settlement.pnl).coerceAtLeast(0.0)
@@ -2117,6 +2119,10 @@ class TradingViewModel(
             isDraw = settlement.isDraw,
             overrideBalance = refreshedBal
         )
+        localRepository.removePendingIqPracticeOrder(meta.localTradeId)
+            .onFailure {
+                appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_PERSIST", "Settlement journal saved but recovery row cleanup failed for #${meta.brokerOrderId}: ${it.localizedMessage}")
+            }
 
         _livePracticeSession.update {
             it?.copy(
