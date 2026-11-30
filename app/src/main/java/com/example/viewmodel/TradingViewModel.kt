@@ -90,6 +90,21 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+enum class TerminalLogLevel(val priority: Int, val label: String) {
+    DEBUG(0, "DEBUG"),
+    INFO(1, "INFO"),
+    WARNING(2, "WARN"),
+    ERROR(3, "ERROR")
+}
+
+data class TerminalLogEntry(
+    val id: Long,
+    val timestampMillis: Long,
+    val level: TerminalLogLevel,
+    val source: String,
+    val message: String
+)
+
 sealed interface LocalUiState<out T> {
     data object Loading : LocalUiState<Nothing>
     data class Success<T>(val data: T) : LocalUiState<T>
@@ -132,7 +147,9 @@ data class TerminalUiState(
     val cripsyMarketLoading: Boolean = false,
     val cripsyMarketError: String? = null,
     val cripsyMarketUpdatedAtMillis: Long? = null,
-    val lastDriftReport: MlDriftReport? = null
+    val lastDriftReport: MlDriftReport? = null,
+    val terminalLogs: List<TerminalLogEntry> = emptyList(),
+    val terminalLogLevel: TerminalLogLevel = TerminalLogLevel.DEBUG
 )
 
 class TradingViewModel(
@@ -419,6 +436,7 @@ class TradingViewModel(
     }
 
     fun refreshCripsyMarketData() {
+        appendTerminalLog(TerminalLogLevel.INFO, "MARKET", "Refreshing Cripsy market snapshot")
         viewModelScope.launch {
             val health = _backendHealth.value
             if (!health.connected || !health.connectorName.contains("cripsy", ignoreCase = true)) {
@@ -471,12 +489,19 @@ class TradingViewModel(
                         cripsyMarketUpdatedAtMillis = System.currentTimeMillis()
                     )
                 }
+                appendTerminalLog(
+                    TerminalLogLevel.INFO,
+                    "MARKET",
+                    "Cripsy snapshot updated: ${assets.size} assets; ${status?.status ?: "status unavailable"}; ${ticks.size} ticks"
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                val message = error.localizedMessage ?: "Cripsy market data request failed."
                 _terminalState.update {
-                    it.copy(cripsyMarketLoading = false, cripsyMarketError = error.localizedMessage ?: "Cripsy market data request failed.")
+                    it.copy(cripsyMarketLoading = false, cripsyMarketError = message)
                 }
+                appendTerminalLog(TerminalLogLevel.ERROR, "MARKET", "Cripsy refresh failed: $message")
             }
         }
     }
@@ -1270,6 +1295,11 @@ class TradingViewModel(
     // --- Execution Lifecycle ---
 
     fun executeManualOrder(requestedDirection: TradeDirection? = null) {
+        appendTerminalLog(
+            TerminalLogLevel.INFO,
+            "MANUAL",
+            "Manual request: ${requestedDirection?.name ?: "AI CYCLE"}"
+        )
         viewModelScope.launch { runTradePipeline(forcedDirection = requestedDirection, isAuto = false) }
     }
 
@@ -2155,6 +2185,7 @@ class TradingViewModel(
     }
 
     fun triggerEmergencyStop() {
+        appendTerminalLog(TerminalLogLevel.ERROR, "RISK", "EMERGENCY STOP requested by user")
         viewModelScope.launch {
             val policy = currentRiskPolicy()
             val updated = policy.copy(emergencyStopped = true, autoTradeEnabled = false)
@@ -2173,6 +2204,7 @@ class TradingViewModel(
     }
 
     fun resetEmergencyStop() {
+        appendTerminalLog(TerminalLogLevel.WARNING, "RISK", "Emergency Stop reset requested; Auto-Trade remains disabled")
         viewModelScope.launch {
             val policy = currentRiskPolicy()
             val updated = policy.copy(emergencyStopped = false)
@@ -3195,10 +3227,47 @@ class TradingViewModel(
     }
 
     private fun finishPipeline(stage: ExecutionStage, message: String) {
+        val normalized = message.lowercase()
+        val level = when {
+            listOf("ไม่สำเร็จ", "ปฏิเสธ", "ผิดพลาด", "ระงับ", "ไม่พอ", "ไม่พร้อม", "error", "failed", "rejected").any(normalized::contains) ->
+                TerminalLogLevel.ERROR
+            listOf("unknown", "pending", "รอผล", "reconcile").any(normalized::contains) ->
+                TerminalLogLevel.WARNING
+            else -> TerminalLogLevel.INFO
+        }
+        appendTerminalLog(level, "EXECUTION", "${stage.name}: $message")
         _terminalState.update {
             it.copy(executionStage = stage, isOrderInFlight = false, lastOrderFeedback = message)
         }
         _snackbarMessage.value = message
+    }
+
+    fun setTerminalLogLevel(level: TerminalLogLevel) {
+        _terminalState.update { it.copy(terminalLogLevel = level) }
+    }
+
+    fun clearTerminalLogs() {
+        _terminalState.update { it.copy(terminalLogs = emptyList()) }
+    }
+
+    private fun appendTerminalLog(level: TerminalLogLevel, source: String, message: String) {
+        val safeMessage = SecretRedactor.redact(message).take(500)
+        val entry = TerminalLogEntry(
+            id = System.nanoTime(),
+            timestampMillis = System.currentTimeMillis(),
+            level = level,
+            source = source.take(24),
+            message = safeMessage
+        )
+        _terminalState.update { state ->
+            state.copy(terminalLogs = (state.terminalLogs + entry).takeLast(300))
+        }
+        when (level) {
+            TerminalLogLevel.DEBUG -> Log.d(TAG, "[$source] $safeMessage")
+            TerminalLogLevel.INFO -> Log.i(TAG, "[$source] $safeMessage")
+            TerminalLogLevel.WARNING -> Log.w(TAG, "[$source] $safeMessage")
+            TerminalLogLevel.ERROR -> Log.e(TAG, "[$source] $safeMessage")
+        }
     }
 
     private fun activeStrategy(): StrategyConfig {
