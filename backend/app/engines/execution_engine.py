@@ -293,6 +293,20 @@ class TradeExecutionEngine:
 
             lookup_id = record.broker_order_id or record.order_id
             try:
+                # Cripsy keeps a small in-memory cache for the current session,
+                # while the authoritative order facts live in SQLite. Rehydrate
+                # the cache after process restart before querying settlement.
+                if self._connector.name == "Cripsy Native IQ Option Practice" and hasattr(self._connector, "restore_order_metadata"):
+                    self._connector.restore_order_metadata(
+                        lookup_id,
+                        instrument=record.instrument,
+                        amount=record.amount,
+                        direction=record.direction,
+                        expiry_seconds=record.expiry_seconds if hasattr(record, "expiry_seconds") else 60,
+                        entry_price=record.entry_price,
+                        payout_percent=float(record.payout_rate) * 100.0,
+                        correlation_id=record.correlation_id,
+                    )
                 res = await self._connector.reconcile_order(lookup_id, correlation_id=record.correlation_id)
             except KeyError as exc:
                 record.retry_count += 1
@@ -579,6 +593,8 @@ class TradeExecutionEngine:
 
         record.broker_order_id = connector_res.broker_order_id or connector_res.order_id
         record.entry_price = connector_res.entry_price or entry_estimate
+        if connector_res.payout_percent is not None:
+            record.payout_rate = float(connector_res.payout_percent) / 100.0
 
         if connector_res.lifecycle_state == OrderLifecycleState.REJECTED.value or connector_res.status == TradeStatus.REJECTED.value:
             record.status = TradeStatus.REJECTED.value
