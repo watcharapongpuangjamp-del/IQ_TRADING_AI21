@@ -52,6 +52,11 @@ class FakeClient:
         return "broker-order-123"
 
     def result(self, order_id):
+        # Cache-only API; intentionally remains Pending in the event-stream test.
+        return getattr(self, "cached_order_result", "Pending")
+
+    def wait_result(self, order_id, timeout_secs=120.0):
+        self.last_wait_result = (order_id, timeout_secs)
         return getattr(self, "order_result", "Pending")
 
     def close(self):
@@ -249,6 +254,30 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
         self.assertEqual(result.pnl, 4.35)
         self.assertEqual(result.correlation_id, "corr-restart")
         asyncio.run(restored.disconnect())
+
+    def test_settlement_waits_for_order_closed_event_instead_of_cache_only_result(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        self.client.cached_order_result = "Pending"
+        self.client.order_result = "Win(0.87)"
+        connector.restore_order_metadata(
+            "broker-order-123",
+            instrument="EURUSD-OTC",
+            amount=10.0,
+            direction="CALL",
+            expiry_seconds=60,
+            entry_price=1.15,
+            payout_percent=87.0,
+        )
+
+        result = asyncio.run(connector.get_settlement_result("broker-order-123"))
+
+        self.assertEqual(result.lifecycle_state, "SETTLED")
+        self.assertEqual(result.settlement_outcome, "WON")
+        self.assertEqual(result.pnl, 8.7)
+        self.assertEqual(self.client.last_wait_result[0], "broker-order-123")
+        self.assertEqual(self.client.last_wait_result[1], 0.25)
+        asyncio.run(connector.disconnect())
 
     def test_practice_settlement_uses_native_result_and_real_payout_metadata(self):
         connector = CripsyPracticeConnector("practice@example.com", "secret")
