@@ -26,10 +26,13 @@ class CripsyPracticeConnector(BrokerConnector):
         self._balance = 0.0
         self._currency = "USD"
         self._balance_id: Optional[int] = None
+        # Local order metadata is retained only for this connected process.
+        # If it is lost on restart, reconciliation must fail closed.
+        self._orders: Dict[str, Dict[str, Any]] = {}
 
     @property
     def name(self) -> str:
-        return "Cripsy Native IQ Option Practice (read-only)"
+        return "Cripsy Native IQ Option Practice"
 
     @property
     def connected(self) -> bool:
@@ -42,7 +45,10 @@ class CripsyPracticeConnector(BrokerConnector):
     def get_capabilities(self) -> List[str]:
         if not self._connected:
             return []
-        return ["CRIPSY_NATIVE", "PRACTICE_SESSION", "MARKET_CANDLES", "REAL_TIME_BALANCE"]
+        return [
+            "CRIPSY_NATIVE", "PRACTICE_SESSION", "MARKET_CANDLES", "REAL_TIME_BALANCE",
+            "DEMO_ORDERS",
+        ]
 
     @staticmethod
     def _account_type(value: Any) -> str:
@@ -290,13 +296,142 @@ class CripsyPracticeConnector(BrokerConnector):
 
     async def submit_order(self, instrument: str, timeframe: str, direction: str, amount: float,
                            expiry_seconds: int, correlation_id: Optional[str] = None) -> ConnectorOrderResult:
-        raise PermissionError("Cripsy Phase A is read-only. Practice order execution is not enabled yet.")
+        # Phase C1 deliberately enables classic CALL/PUT only. Digital and Blitz
+        # remain unavailable until their separate request contracts are verified.
+        if direction.upper() not in {"CALL", "PUT"}:
+            raise ValueError("Cripsy Practice supports only CALL or PUT directions.")
+        if not math.isfinite(float(amount)) or float(amount) <= 0:
+            raise ValueError("Order amount must be a finite positive number.")
+        if expiry_seconds < 60 or expiry_seconds > 3600 or expiry_seconds % 60:
+            raise ValueError("Classic Cripsy expiry must be a whole number of minutes between 1 and 60.")
+
+        snapshot = await self.get_balance_snapshot()
+        client = self._require_client()
+        assets = await self.get_assets()
+        asset = next((item for item in assets if item["symbol"] == instrument), None)
+        if asset is None:
+            raise ValueError("Instrument is not present in the native Cripsy asset catalog.")
+        if asset["status"] != "Open":
+            raise PermissionError("Broker market is not Open for this instrument.")
+
+        payout = await self.get_payout(instrument, expiry_seconds)
+        if payout.get("symbol") != instrument or payout.get("expiration_seconds") != expiry_seconds:
+            raise ValueError("Broker payout does not match the requested instrument and expiry.")
+
+        candles = await self.get_candles(instrument, "1m", 25)
+        entry_price = self._finite_number(candles[-1]["close"], "entry_price")
+        # Revalidate account type immediately before the irreversible broker call.
+        snapshot = await self.get_balance_snapshot()
+        if snapshot["account_type"] != "PRACTICE":
+            raise PermissionError("Active account is not confirmed as Practice; order blocked.")
+
+        try:
+            broker_order_id = await asyncio.to_thread(
+                client.buy, instrument, float(amount), direction.lower(), expiry_seconds // 60
+            )
+        except (TimeoutError, ConnectionError):
+            # Never retry an ambiguous submission: the broker may have accepted it.
+            raise
+        if not broker_order_id:
+            raise RuntimeError("Cripsy did not return a broker order ID.")
+        order_id = str(broker_order_id)
+        self._orders[order_id] = {
+            "instrument": instrument,
+            "amount": float(amount),
+            "direction": direction.upper(),
+            "expiry_seconds": int(expiry_seconds),
+            "entry_price": entry_price,
+            "payout_percent": float(payout["profit_percent"]),
+            "balance_id": int(snapshot["balance_id"]),
+            "correlation_id": correlation_id,
+        }
+        return ConnectorOrderResult(
+            order_id=order_id,
+            broker_order_id=order_id,
+            status="PENDING",
+            lifecycle_state="PENDING",
+            entry_price=entry_price,
+            message="Cripsy acknowledged Practice order; awaiting broker settlement event.",
+            correlation_id=correlation_id,
+        )
+
+    async def _read_order_outcome(self, order_id: str) -> str:
+        client = self._require_client()
+        await self.get_balance_snapshot()
+        raw = await asyncio.to_thread(client.result, order_id)
+        value = str(raw).strip().lower().split(".")[-1]
+        if value in {"pending", "none", ""}:
+            return "PENDING"
+        if value in {"win", "won"}:
+            return "WON"
+        if value in {"loss", "lost", "loose"}:
+            return "LOST"
+        if value in {"equal", "draw"}:
+            return "EQUAL"
+        return "UNKNOWN"
 
     async def get_order_status(self, order_id: str) -> ConnectorOrderResult:
-        raise NotImplementedError("Order status is unavailable in read-only Phase A.")
+        outcome = await self._read_order_outcome(order_id)
+        meta = self._orders.get(str(order_id))
+        if outcome == "PENDING":
+            return ConnectorOrderResult(
+                order_id=str(order_id), broker_order_id=str(order_id),
+                status="PENDING", lifecycle_state="PENDING",
+                entry_price=float(meta["entry_price"]) if meta else 0.0,
+                message="Broker reports order is still pending.",
+            )
+        if outcome == "UNKNOWN" or meta is None:
+            return ConnectorOrderResult(
+                order_id=str(order_id), broker_order_id=str(order_id),
+                status="UNKNOWN", lifecycle_state="UNKNOWN",
+                message="Broker outcome or local order metadata is unavailable; manual reconciliation required.",
+            )
+        return await self.get_settlement_result(order_id)
 
     async def get_settlement_result(self, order_id: str) -> ConnectorOrderResult:
-        raise NotImplementedError("Settlement is unavailable in read-only Phase A.")
+        outcome = await self._read_order_outcome(order_id)
+        meta = self._orders.get(str(order_id))
+        if outcome == "PENDING":
+            return ConnectorOrderResult(
+                order_id=str(order_id), broker_order_id=str(order_id),
+                status="PENDING", lifecycle_state="PENDING",
+                entry_price=float(meta["entry_price"]) if meta else 0.0,
+                message="Broker settlement is pending.",
+            )
+        if outcome == "UNKNOWN" or meta is None:
+            return ConnectorOrderResult(
+                order_id=str(order_id), broker_order_id=str(order_id),
+                status="UNKNOWN", lifecycle_state="UNKNOWN",
+                message="Cannot verify settlement from native result cache and retained order metadata.",
+            )
+
+        amount = float(meta["amount"])
+        payout_fraction = float(meta["payout_percent"]) / 100.0
+        if outcome == "WON":
+            pnl = round(amount * payout_fraction, 2)
+        elif outcome == "LOST":
+            pnl = round(-amount, 2)
+        else:
+            pnl = 0.0
+        # The Python binding exposes outcome but not a guaranteed close price.
+        # Do not fabricate an exit price.
+        return ConnectorOrderResult(
+            order_id=str(order_id), broker_order_id=str(order_id),
+            status=outcome, lifecycle_state="SETTLED",
+            settlement_outcome=outcome, entry_price=float(meta["entry_price"]),
+            exit_price=0.0, pnl=pnl,
+            message=f"Cripsy Practice broker settlement: {outcome}; PnL derived from broker payout and stake.",
+            correlation_id=meta.get("correlation_id"),
+        )
 
     async def reconcile_order(self, order_id: str, correlation_id: Optional[str] = None) -> ConnectorOrderResult:
-        raise NotImplementedError("Reconciliation is unavailable in read-only Phase A.")
+        result = await self.get_order_status(order_id)
+        if correlation_id and result.correlation_id is None:
+            return ConnectorOrderResult(
+                order_id=result.order_id, broker_order_id=result.broker_order_id,
+                status=result.status, lifecycle_state=result.lifecycle_state,
+                entry_price=result.entry_price, exit_price=result.exit_price,
+                pnl=result.pnl, message=result.message, settlement_outcome=result.settlement_outcome,
+                correlation_id=correlation_id,
+            )
+        return result
