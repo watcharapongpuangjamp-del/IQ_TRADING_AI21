@@ -1239,9 +1239,19 @@ class IqOptionDirectClient(
         }
 
         val requestedExpirySeconds = when (investmentMode) {
+            // Blitz is a dedicated Turbo contract with a fixed 60-second target.
             TradingInvestmentMode.BLITZ -> 60
-            TradingInvestmentMode.BINARY -> 360
-            TradingInvestmentMode.DIGITAL -> 300
+            // Binary contracts are aligned to broker 15-minute expiry slots. Do not
+            // silently turn 1m/5m chart selections into a 6-minute request.
+            TradingInvestmentMode.BINARY -> {
+                require(expirySeconds == 900) {
+                    "IQ Option Binary รองรับเฉพาะ Timeframe 15m ในตัวเชื่อมต่อนี้; เลือก Blitz/Turbo สำหรับ 1m หรือ 5m"
+                }
+                expirySeconds
+            }
+            TradingInvestmentMode.DIGITAL -> expirySeconds.also {
+                require(it in setOf(60, 300, 900)) { "Digital expiry ต้องเป็น 60, 300 หรือ 900 วินาที" }
+            }
             TradingInvestmentMode.FUTURE -> error("FUTURE mode is blocked above")
         }
 
