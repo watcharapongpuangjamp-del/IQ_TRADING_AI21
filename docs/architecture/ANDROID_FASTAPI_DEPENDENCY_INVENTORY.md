@@ -151,3 +151,19 @@ The first porting task should be parity tests and dependency separation, not rep
 - SIMULATION and PRACTICE records remain isolated.
 - REAL stays hard-locked in UI, domain policy and connector.
 - No cloud database, Firebase sync, Replit runtime, FastAPI process or internal app REST/WebSocket in the final APK.
+
+
+## 8. Local order execution durability checkpoint
+
+The initial Room ledger has been supplemented with `LocalOrderExecutionCoordinator`:
+- The caller must supply a stable idempotency key for a logical order request. A retry of the same logical request must reuse that key; generating a fresh key for each retry is not permitted.
+- The coordinator rejects `REAL` and currently accepts only `SIMULATION` or `PRACTICE` order intents.
+- Intent plus initial lifecycle event are inserted in one Room transaction before the caller may start network submission.
+- State transition and lifecycle event are written atomically.
+- Broker acceptance is only allowed from `SUBMISSION_SENT`, and requires a nonblank broker order ID.
+- An uncertain submission is moved to `UNKNOWN`; this component never retries a broker request.
+- On startup, any order left in `SUBMISSION_SENT` / legacy `SUBMITTED` is changed to `UNKNOWN` with a recovery event. The app must reconcile it against broker evidence before any new order can be considered.
+
+Robolectric tests were added for duplicate idempotency keys, guarded state transitions, uncertain submission handling, broker acceptance ordering, settlement uniqueness, REAL-mode rejection and startup recovery.
+
+Important limitation: this durability layer is not yet injected into `TradingViewModel.runTradePipeline()`. It is a tested-by-source candidate component, but no successful Gradle/CI test result is available yet. Do not treat it as active protection for current order submission until wiring and build verification are complete.
