@@ -48,7 +48,7 @@ fun TerminalLogPanel(
     var confirmClear by remember { mutableStateOf(false) }
     val visible = logs.filter { entry ->
         entry.level.rank >= minimumLevel.rank &&
-            (selectedFilter == null || entry.level == selectedFilter) &&
+            (selectedFilter == null || entry.level == selectedFilter || entry.level == TerminalLogLevel.CRITICAL) &&
             (query.isBlank() || entry.message.contains(query, true) ||
                 entry.category.contains(query, true) || entry.details.orEmpty().contains(query, true))
     }.take(100)
