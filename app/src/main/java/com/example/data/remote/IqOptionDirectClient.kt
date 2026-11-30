@@ -1544,9 +1544,11 @@ class IqOptionDirectClient(
         fallbackEntryPrice: Double
     ): Result<IqOptionSettlement?> = runCatching {
         closedOptions[optionId]?.let { cached ->
-            IqOptionProtocolCodec.parseOptionSettlement(cached, stake, fallbackEntryPrice)?.let {
+            IqOptionProtocolCodec.parseOptionSettlement(cached, stake, fallbackEntryPrice)?.let { settlement ->
+                // Never let a cached payload for another option finalize this order.
+                if (settlement.optionId != optionId) return@runCatching null
                 refreshPracticeBalance()
-                return@runCatching it
+                return@runCatching settlement
             }
         }
         closedPositions[optionId]?.let { pos ->
@@ -1593,6 +1595,9 @@ class IqOptionDirectClient(
         val resp = sendMessage("binary-options.get-option", body, version = "1.0")
         val msgObj = resp.optJSONObject("msg") ?: return@runCatching null
         val settled = IqOptionProtocolCodec.parseOptionSettlement(msgObj, stake, fallbackEntryPrice)
+        // Broker lookup must be correlated to the exact requested Order ID.
+        // A valid closed payload for a different option is not settlement evidence.
+        if (settled != null && settled.optionId != optionId) return@runCatching null
         if (settled != null) {
             refreshPracticeBalance()
         }
