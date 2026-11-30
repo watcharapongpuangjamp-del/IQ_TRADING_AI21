@@ -398,7 +398,7 @@ abstract class TradingDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS terminal_logs (id TEXT NOT NULL PRIMARY KEY, userId TEXT NOT NULL, level TEXT NOT NULL, category TEXT NOT NULL, message TEXT NOT NULL, details TEXT, timestampMillis INTEGER NOT NULL)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_terminal_logs_userId_timestampMillis ON terminal_logs(userId, timestampMillis)")
-                db.execSQL("CREATE TABLE IF NOT EXISTS terminal_log_preferences (userId TEXT NOT NULL PRIMARY KEY, minimumLevel TEXT NOT NULL DEFAULT 'INFO', notificationsEnabled INTEGER NOT NULL DEFAULT 1, updatedAtMillis INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS terminal_log_preferences (userId TEXT NOT NULL PRIMARY KEY, minimumLevel TEXT NOT NULL, notificationsEnabled INTEGER NOT NULL, updatedAtMillis INTEGER NOT NULL)")
             }
         }
 
