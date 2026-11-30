@@ -6,7 +6,7 @@ package com.example.data.broker
  *
  * Credentials and session material must never be persisted in Room or logged.
  */
-class PracticeCredentials(
+class NativePracticeCredentials(
     internal val email: String,
     internal val password: CharArray
 ) {
@@ -31,13 +31,13 @@ data class PracticeSessionEvidence(
     val evidenceSource: String
 )
 
-data class BrokerInstrument(
+data class NativeBrokerInstrument(
     val brokerInstrumentId: String,
     val displaySymbol: String,
     val isOpen: Boolean
 )
 
-data class BrokerCandle(
+data class NativeBrokerCandle(
     val timestampMillis: Long,
     val open: Double,
     val high: Double,
@@ -47,7 +47,7 @@ data class BrokerCandle(
     val source: String
 )
 
-data class BrokerOrderRequest(
+data class NativeBrokerOrderRequest(
     val brokerInstrumentId: String,
     val direction: String,
     val amountMinor: Long,
@@ -78,16 +78,16 @@ data class BrokerOrderSettlement(
  * passed the PRACTICE acceptance suite against the broker.
  */
 interface NativeIqOptionConnector {
-    suspend fun connect(credentials: PracticeCredentials): PracticeSessionEvidence
+    suspend fun connect(credentials: NativePracticeCredentials): PracticeSessionEvidence
     suspend fun selectPracticeAccount(): PracticeSessionEvidence
     suspend fun getSessionEvidence(): PracticeSessionEvidence
-    suspend fun getInstruments(): List<BrokerInstrument>
+    suspend fun getInstruments(): List<NativeBrokerInstrument>
     suspend fun getCandles(
         brokerInstrumentId: String,
         timeframeSeconds: Int,
         count: Int
-    ): List<BrokerCandle>
-    suspend fun submitPracticeOrder(request: BrokerOrderRequest): BrokerOrderAcceptance
+    ): List<NativeBrokerCandle>
+    suspend fun submitPracticeOrder(request: NativeBrokerOrderRequest): BrokerOrderAcceptance
     suspend fun getOrderSettlement(brokerOrderId: String): BrokerOrderSettlement?
     suspend fun disconnect()
 }
