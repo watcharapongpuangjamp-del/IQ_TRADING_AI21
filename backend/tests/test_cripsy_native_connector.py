@@ -114,6 +114,15 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
         self.assertEqual(assets[0]["payout_percent"], 87.0)
         asyncio.run(connector.disconnect())
 
+    def test_market_data_calls_fail_closed_after_account_switch(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(connector.connect())
+        self.client.account_type = "Real"
+        with self.assertRaises(PermissionError):
+            asyncio.run(connector.get_assets())
+        self.assertFalse(connector.connected)
+        asyncio.run(connector.disconnect())
+
     def test_payout_is_returned_for_exact_symbol_and_expiry(self):
         connector = CripsyPracticeConnector("practice@example.com", "secret")
         asyncio.run(connector.connect())
