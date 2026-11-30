@@ -431,6 +431,14 @@ fun TerminalScreen(
         // 2. Instrument & Timeframe Selector
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isCripsyReadOnly) {
+                    Text(
+                        text = "สินทรัพย์ที่เลือก: ${terminalState.selectedInstrument} • รายการนี้ยังไม่ใช่ Asset Catalog จาก Broker",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tradingColors.warning,
+                        modifier = Modifier.testTag("cripsy_fixed_instrument_label")
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -441,6 +449,7 @@ fun TerminalScreen(
                         val selected = spec.symbol == terminalState.selectedInstrument
                         FilterChip(
                             selected = selected,
+                            enabled = !isCripsyReadOnly,
                             onClick = { onSelectInstrument(spec.symbol) },
                             label = {
                                 Text(
