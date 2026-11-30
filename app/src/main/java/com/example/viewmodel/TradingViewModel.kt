@@ -370,7 +370,7 @@ class TradingViewModel(
                                         markSavedTimestamp = true
                                     )
                                     _livePracticeSession.value = savedSession.copy(
-                                        isAuthenticated = true,
+                                        isAuthenticated = currentSession.isAuthenticated,
                                         connected = true,
                                         connectorName = "IQ Option Practice (Real)",
                                         practiceBalance = outcome.balanceInfo.amount,
@@ -911,6 +911,7 @@ class TradingViewModel(
 
     private suspend fun maybeRunAutoTradeCycle() {
         autoCycleCounter++
+        if (_backendHealth.value.connected && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) return
         val activePolicy = currentRiskPolicy()
         val term = _terminalState.value
         val latestSignal = term.signalAnalysis
@@ -1157,6 +1158,10 @@ class TradingViewModel(
 
     private suspend fun runTradePipeline(forcedDirection: TradeDirection?, isAuto: Boolean) {
         if (_terminalState.value.isOrderInFlight) return
+        if (_backendHealth.value.connected && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
+            finishPipeline(ExecutionStage.IDLE, "Cripsy Practice Market Terminal เป็นโหมด READ-ONLY — ปิดการส่งคำสั่งทุกชนิด")
+            return
+        }
         _terminalState.update { it.copy(isOrderInFlight = true, executionStage = ExecutionStage.MARKET_DATA) }
 
         try {
@@ -1992,6 +1997,10 @@ class TradingViewModel(
     fun toggleAutoTrade(enabled: Boolean) {
         viewModelScope.launch {
             val policy = currentRiskPolicy()
+            if (enabled && _backendHealth.value.connected && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
+                _snackbarMessage.value = "Cripsy Practice เชื่อมต่อแบบ READ-ONLY — ไม่อนุญาตเปิด Auto Trade"
+                return@launch
+            }
             if (enabled && policy.emergencyStopped) {
                 _snackbarMessage.value = "กรุณาปลดล็อก Emergency Stop ก่อนเปิด Auto-Trade"
                 return@launch
