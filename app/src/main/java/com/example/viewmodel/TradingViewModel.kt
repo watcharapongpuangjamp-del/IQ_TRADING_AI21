@@ -1991,13 +1991,21 @@ class TradingViewModel(
             ) {
                 _terminalState.update { it.copy(isReconciling = true) }
                 var settledCount = 0
-                val targets = pendingIqTrades.values.toList()
+                val targets = pendingIqTrades.values.toList().filter { meta ->
+                    orderId == null || meta.localTradeId == orderId || meta.brokerOrderId == orderId
+                }
                 for (meta in targets) {
-                    if (orderId != null && meta.localTradeId != orderId && meta.brokerOrderId != orderId) continue
                     val res = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
                     if (res != null && settleIqOptionTrade(meta, res)) {
                         settledCount++
                     }
+                }
+                val brokerNow = iqOptionClient.serverNowEpochSec()
+                val expiredWaiting = targets.count {
+                    it.expiresAtSec <= brokerNow && pendingIqTrades.containsKey(it.localTradeId)
+                }
+                val stillOpen = targets.count {
+                    it.expiresAtSec > brokerNow && pendingIqTrades.containsKey(it.localTradeId)
                 }
                 _terminalState.update {
                     it.copy(
@@ -2005,10 +2013,17 @@ class TradingViewModel(
                         unresolvedOrdersCount = pendingIqTrades.size
                     )
                 }
-                _snackbarMessage.value = if (settledCount > 0) {
-                    "ตรวจสอบและปิดบัญชี IQ Option Practice แล้ว $settledCount รายการ"
-                } else {
-                    "ออเดอร์ IQ Option Practice ยังไม่หมดอายุ (รอผล ${pendingIqTrades.size} รายการ)"
+                _snackbarMessage.value = when {
+                    settledCount > 0 ->
+                        "ตรวจสอบและปิดบัญชี IQ Option Practice แล้ว $settledCount รายการ"
+                    targets.isEmpty() ->
+                        "ไม่พบออเดอร์ IQ Option Practice ที่ตรงกับหมายเลขที่ระบุ"
+                    expiredWaiting > 0 ->
+                        "หมดอายุแล้ว $expiredWaiting รายการ แต่ Broker ยังไม่ยืนยันผล — คงสถานะ UNKNOWN/PENDING และรอตรวจซ้ำ"
+                    stillOpen > 0 ->
+                        "ยังมีสัญญาเปิดอยู่ $stillOpen รายการ — รอเวลาหมดอายุตาม Broker"
+                    else ->
+                        "ยังไม่มีผล Settlement ที่ยืนยันได้ — คงรายการไว้เพื่อ Reconciliation"
                 }
                 return@launch
             }
