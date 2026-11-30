@@ -84,4 +84,25 @@ class PracticeAccountControllerTest {
         assertFalse(state is PracticeAccountState.Connected)
         assertTrue(gateway.disconnected)
     }
+    @Test
+    fun validatesAuthenticationTimestampAfterBrokerConnectCompletes() = runBlocking {
+        val verified = BrokerSession(
+            accountMode = BrokerAccountMode.PRACTICE,
+            accountId = "practice-123",
+            currencyCode = "USD",
+            balanceMinor = 1_000_000L,
+            authenticatedAtMillis = 5_000L,
+            sessionExpiresAtMillis = null
+        )
+        val gateway = FakeGateway(BrokerConnectionResult.Connected(verified), verified)
+        val controller = PracticeAccountController(gateway)
+        val state = controller.connect(
+            "user@example.com",
+            "secret".toCharArray(),
+            false,
+            nowMillis = { 6_000L }
+        )
+        assertTrue(state is PracticeAccountState.Connected)
+    }
+
 }
