@@ -771,6 +771,14 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         request: OrderSubmitRequest,
         db: Session = Depends(get_db),
     ) -> OrderSubmitResponse:
+        if "CRIPSY_NATIVE" in connector.get_capabilities() and not any(
+            capability in connector.get_capabilities()
+            for capability in ("DEMO_ORDERS", "PAPER_ORDERS", "LIVE_ORDERS")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cripsy Phase A is Practice read-only; broker order execution is not enabled.",
+            )
         if not INSTRUMENT_PATTERN.match(request.instrument):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid instrument format.")
         try:
