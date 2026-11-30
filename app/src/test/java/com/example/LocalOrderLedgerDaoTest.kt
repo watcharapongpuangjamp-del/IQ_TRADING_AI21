@@ -181,6 +181,36 @@ class LocalOrderLedgerDaoTest {
         assertEquals("UNKNOWN", dao.getIntent(intent.localOrderId)?.status)
     }
 
+
+    @Test
+    fun coordinatorRequiresSubmissionBeforeBrokerAcceptance() = runBlocking {
+        var idCounter = 0
+        val coordinator = LocalOrderExecutionCoordinator(
+            ledger = dao,
+            nowMillis = { 3_000L + idCounter },
+            newId = { "acceptance-id-${++idCounter}" }
+        )
+        val intent = coordinator.createIntent(
+            accountMode = "PRACTICE",
+            instrument = "EURUSD",
+            timeframe = "M1",
+            direction = "CALL",
+            amountMinor = 100,
+            currencyCode = "USD",
+            expirySeconds = 60,
+            strategyId = "strategy-test",
+            requestFingerprint = "acceptance-request",
+            idempotencyKey = "acceptance-idem"
+        )!!
+        assertFalse(coordinator.recordBrokerAccepted(intent.localOrderId, "broker-too-early"))
+        assertTrue(coordinator.markSubmissionSent(intent.localOrderId))
+        assertTrue(coordinator.recordBrokerAccepted(intent.localOrderId, "broker-confirmed-1"))
+        assertFalse(coordinator.recordBrokerAccepted(intent.localOrderId, "broker-confirmed-2"))
+        val saved = dao.getIntent(intent.localOrderId)
+        assertEquals("BROKER_ACCEPTED", saved?.status)
+        assertEquals("broker-confirmed-1", saved?.brokerOrderId)
+    }
+
     private fun intent(localOrderId: String, idempotencyKey: String) = LocalOrderIntentEntity(
         localOrderId = localOrderId,
         idempotencyKey = idempotencyKey,
