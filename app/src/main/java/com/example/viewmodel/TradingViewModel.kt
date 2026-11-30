@@ -430,14 +430,31 @@ class TradingViewModel(
             val token = credentialVault.getBackendToken()
             val instrument = _terminalState.value.selectedInstrument
             val expiry = _terminalState.value.selectedTimeframe.defaultExpirySec
-            _terminalState.update { it.copy(cripsyMarketLoading = true, cripsyMarketError = null) }
+            _terminalState.update {
+                it.copy(
+                    cripsyMarketLoading = true,
+                    cripsyMarketError = null,
+                    cripsyAssetStatus = null,
+                    cripsyPayout = null,
+                    cripsyTicks = emptyList()
+                )
+            }
             try {
                 val assetsResult = backendClient.fetchBrokerAssets(settings.backendBaseUrl, token)
                 val assets = assetsResult.getOrElse { throw it }
                 if (assets.isEmpty()) throw IllegalStateException("Broker returned an empty asset catalog.")
                 val selectedIsBrokerAsset = assets.any { it.symbol == instrument }
                 if (!selectedIsBrokerAsset) {
-                    _terminalState.update { it.copy(cripsyAssets = assets, cripsyMarketError = "Selected symbol is not in Broker catalog. Select a native symbol to load live broker data.") }
+                    _terminalState.update {
+                        it.copy(
+                            cripsyAssets = assets,
+                            cripsyMarketLoading = false,
+                            cripsyAssetStatus = null,
+                            cripsyPayout = null,
+                            cripsyTicks = emptyList(),
+                            cripsyMarketError = "Selected symbol is not in Broker catalog. Select a native symbol to load live broker data."
+                        )
+                    }
                     return@launch
                 }
                 val status = backendClient.fetchBrokerAssetStatus(settings.backendBaseUrl, token, instrument).getOrNull()
