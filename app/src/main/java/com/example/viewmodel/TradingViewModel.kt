@@ -1711,61 +1711,32 @@ class TradingViewModel(
         }
     }
 
+    /**
+     * Fail closed until a native IQ Option protocol adapter is implemented and verified.
+     * The current Python connector in this repository is a simulator, not a broker session.
+     * Never send account credentials to that simulator or mark its response as broker-verified.
+     */
     fun connectPracticeAccount(email: String, password: String, rememberCredentials: Boolean) {
-        viewModelScope.launch {
-            val settings = integrationSettings.value
-            val baseUrl = settings.backendBaseUrl
-            val token = credentialVault.getBackendToken()
-            if (!backendClient.isValidHttpUrl(baseUrl) || token.isNullOrBlank()) {
-                _snackbarMessage.value = "กรุณาตั้งค่า FastAPI URL และ Backend Bearer Token ก่อนเชื่อมต่อ Practice"
-                return@launch
-            }
-            if (!backendClient.isSafeTokenTransport(baseUrl, hasToken = true)) {
-                _snackbarMessage.value = "การส่งข้อมูลบัญชีต้องใช้ HTTPS หรือ localhost เท่านั้น"
-                return@launch
-            }
-            if (rememberCredentials) credentialVault.saveIqOptionCredentials(email, password)
-            else credentialVault.clearIqOptionCredentials()
-
-            _terminalState.update { it.copy(connectionState = "CONNECTING", sessionVerified = false) }
-            val result = backendClient.connectIqOptionPractice(baseUrl, token, email, password)
-            result.onSuccess { connected ->
-                if (!connected.connected || !connected.session_verified || connected.account_mode != "PRACTICE" || connected.live_authorized) {
-                    _terminalState.update { it.copy(connectionState = "UNVERIFIED", sessionVerified = false, accountMode = "UNVERIFIED") }
-                    _snackbarMessage.value = "Broker ตอบกลับแต่ไม่สามารถยืนยัน Practice Session ได้ — ปิดการส่งคำสั่ง"
-                    return@onSuccess
-                }
-                val localSimulationBalance = (profileState.value as? LocalUiState.Success)?.data?.simulationBalance ?: 10000.0
-                localRepository.updateUserBalanceAndMode(
-                    currentUserId, localSimulationBalance, ExecutionMode.DEMO, markSavedTimestamp = true
-                )
-                _backendHealth.update {
-                    it.copy(
-                        connected = true,
-                        checking = false,
-                        connectorName = connected.connector,
-                        supportedCapabilities = it.supportedCapabilities + "PRACTICE_ACCOUNT_ONLY",
-                        liveAuthorized = false,
-                        statusMessage = "IQ Option Practice session verified"
-                    )
-                }
-                _terminalState.update {
-                    it.copy(
-                        accountMode = "PRACTICE",
-                        accountDisplayLabel = "IQ Option Practice",
-                        brokerBalance = connected.balance,
-                        connectionState = "CONNECTED",
-                        sessionVerified = true,
-                        realAccountLocked = true
-                    )
-                }
-                _snackbarMessage.value = "เชื่อมต่อ IQ Option Practice สำเร็จ • Balance: ${format2(connected.balance)}"
-                refreshBackendExecutionState(baseUrl, token)
-            }.onFailure { error ->
-                _terminalState.update { it.copy(connectionState = "DISCONNECTED", sessionVerified = false, accountMode = "UNVERIFIED") }
-                _snackbarMessage.value = "เชื่อมต่อ Practice ไม่สำเร็จ: ${SecretRedactor.redact(error.localizedMessage, token)}"
-            }
+        _terminalState.update {
+            it.copy(
+                connectionState = "UNSUPPORTED",
+                sessionVerified = false,
+                accountMode = "UNVERIFIED",
+                brokerBalance = null,
+                realAccountLocked = true
+            )
         }
+        _backendHealth.update {
+            it.copy(
+                connected = false,
+                checking = false,
+                connectorName = "Native IQ Option Connector — NOT IMPLEMENTED",
+                liveAuthorized = false,
+                statusMessage = "Practice broker connection is unavailable: current Python connector generates simulated data and is not a verified IQ Option session."
+            )
+        }
+        _snackbarMessage.value =
+            "ยังเชื่อมต่อ IQ Option PRACTICE จริงไม่ได้: Connector ปัจจุบันเป็นตัวจำลอง จึงไม่ส่งอีเมล/รหัสผ่าน และไม่อนุญาตส่งคำสั่งผ่านเส้นทางนี้"
     }
 
     fun disconnectPracticeAccount() {
