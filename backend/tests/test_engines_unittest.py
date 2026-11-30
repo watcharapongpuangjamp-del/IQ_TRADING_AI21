@@ -1133,7 +1133,8 @@ class TestPurePythonEngines(unittest.TestCase):
         from unittest.mock import patch
         from app.config import Settings
         from app.connectors.iqoption_broker import IQOptionBrokerConnector as RealIqCls
-        from app.database import Base, create_engine_and_session, get_db
+        from sqlalchemy.orm import sessionmaker
+        from app.database import Base, build_engine, get_db
         from app.main import create_app
 
         class _MockWs:
@@ -1198,7 +1199,8 @@ class TestPurePythonEngines(unittest.TestCase):
                 broker_adapter="simulation",
                 model_artifacts_dir=str(artifacts_dir),
             )
-            test_engine, test_session_local = create_engine_and_session(test_settings.database_url)
+            test_engine = build_engine(test_settings.database_url)
+            test_session_local = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
             app = create_app(custom_settings=test_settings)
             Base.metadata.create_all(bind=test_engine)
 
