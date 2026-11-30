@@ -281,7 +281,7 @@ class TradingViewModel(
             localRepository.appendTerminalLog(currentUserId, level, category, message, details)
             val prefs = terminalLogPreferences.value
             val threshold = TerminalLogLevel.safeValueOf(prefs?.minimumLevel)
-            if (prefs?.notificationsEnabled != false && level.rank >= threshold.rank && level.rank >= TerminalLogLevel.WARNING.rank) {
+            if (level == TerminalLogLevel.CRITICAL || (prefs?.notificationsEnabled != false && level.rank >= threshold.rank && level.rank >= TerminalLogLevel.WARNING.rank)) {
                 val body = details?.takeIf { it.isNotBlank() } ?: message
                 if (level == TerminalLogLevel.ERROR || level == TerminalLogLevel.CRITICAL) {
                     notificationHelper.notifyRiskAlert("[${level.label}] $category", body)
@@ -350,7 +350,11 @@ class TradingViewModel(
     init {
         viewModelScope.launch {
             localRepository.ensureUserBootstrap(currentUserId, userDisplayName, userEmail)
-                .onFailure { _snackbarMessage.value = "เตรียมฐานข้อมูล SQLite เริ่มต้นไม่สำเร็จ: ${it.localizedMessage}" }
+                .onSuccess { logTerminal(TerminalLogLevel.INFO, "SYSTEM", "Terminal พร้อมใช้งาน • SQLite local storage") }
+                .onFailure {
+                    logTerminal(TerminalLogLevel.CRITICAL, "DATABASE", "เตรียมฐานข้อมูล SQLite ไม่สำเร็จ", it.localizedMessage)
+                    _snackbarMessage.value = "เตรียมฐานข้อมูล SQLite เริ่มต้นไม่สำเร็จ: ${it.localizedMessage}"
+                }
 
             val savedSession = runCatching { credentialVault.practiceSessionFlow.first() }.getOrNull()
             if (savedSession != null && savedSession.isAuthenticated && savedSession.rememberSession) {
@@ -521,6 +525,7 @@ class TradingViewModel(
     }
 
     private fun startMarketStream() {
+        logTerminal(TerminalLogLevel.INFO, "MARKET", "เริ่ม Market Stream: ${_terminalState.value.selectedInstrument} (${_terminalState.value.selectedTimeframe.code})")
         marketFeedJob?.cancel()
         backendClient.disconnectTickStream()
 
@@ -630,6 +635,7 @@ class TradingViewModel(
                     _terminalState.update {
                         it.copy(wsState = it.wsState.copy(marketConnected = false, lastError = err))
                     }
+                    logTerminal(TerminalLogLevel.WARNING, "MARKET", "ดึงกราฟ IQ Option ไม่สำเร็จ", err)
                     _snackbarMessage.value = "ดึงกราฟ IQ Option ไม่สำเร็จ: $err"
                 }
             }
