@@ -430,6 +430,7 @@ class TradingViewModel(
                                         statusDetail = statusMsg,
                                         isRealBrokerSession = true
                                     )
+                                    resumePendingIqSettlementWatchers()
                                     startMarketStream()
                                 }
                                 is IqOptionAuthOutcome.RequiresTwoFactor -> {
@@ -648,6 +649,7 @@ class TradingViewModel(
                 currentSession.isAuthenticated &&
                 iqOptionClient.isConnected
             ) {
+                resumePendingIqSettlementWatchers()
                 val iqCandlesRes = iqOptionClient.fetchCandles(instrument, tf.defaultExpirySec, 120)
                 if (iqCandlesRes.isSuccess) {
                     val iqCandles = iqCandlesRes.getOrThrow()
