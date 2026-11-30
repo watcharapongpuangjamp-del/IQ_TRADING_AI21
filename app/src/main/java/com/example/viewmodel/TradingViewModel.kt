@@ -2023,7 +2023,7 @@ class TradingViewModel(
     }
 
     private suspend fun settleIqOptionTrade(meta: PendingIqTradeMeta, settlement: IqOptionSettlement) {
-        if (pendingIqTrades.remove(meta.localTradeId) == null) return
+        if (pendingIqTrades[meta.localTradeId] != meta) return
 
         val typeMatches = settlement.brokerOptionTypeId == 1
         val expiryMatches = settlement.brokerExpiryEpochSec == meta.expiresAtSec
@@ -2038,6 +2038,22 @@ class TradingViewModel(
             "BROKER_SETTLEMENT",
             "broker_id=${meta.brokerOrderId}, verification=$verificationState, broker_option_type_id=${settlement.brokerOptionTypeId ?: "NOT_PROVIDED"}, expected_option_type_id=1, broker_expiry=${settlement.brokerExpiryEpochSec ?: "NOT_PROVIDED"}, submitted_expiry=${meta.expiresAtSec}, pnl=${settlement.pnl}"
         )
+        // A broker metadata contradiction must never finalize the local trade.
+        // Keep it unresolved so the operator can reconcile it after investigation.
+        if (verificationState == "MISMATCH") {
+            _terminalState.update {
+                it.copy(
+                    unresolvedOrdersCount = pendingIqTrades.size,
+                    lastOrderLifecycleState = OrderLifecycleState.UNKNOWN,
+                    executionStage = ExecutionStage.IDLE,
+                    lastOrderFeedback = "พบข้อมูลสัญญาไม่ตรงกับคำสั่ง #${meta.brokerOrderId} — คงสถานะรอตรวจสอบ"
+                )
+            }
+            _snackbarMessage.value = _terminalState.value.lastOrderFeedback
+            return
+        }
+        // Remove only after verification, and only if this exact pending item is still current.
+        if (!pendingIqTrades.remove(meta.localTradeId, meta)) return
 
         val finalStatus = if (settlement.won) TradeStatus.WON else TradeStatus.LOST
         localRepository.settleTrade(meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl)
