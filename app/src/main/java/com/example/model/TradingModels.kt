@@ -187,8 +187,9 @@ data class DailyPnLSummary(
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L
 ) {
+    // Draws are neutral outcomes and must not dilute the decisive-trade win rate.
     val winRate: Double
-        get() = if (totalTrades > 0) (wins.toDouble() / totalTrades.toDouble()) * 100.0 else 0.0
+        get() = if (wins + losses > 0) (wins.toDouble() / (wins + losses).toDouble()) * 100.0 else 0.0
 }
 
 data class Candle(
