@@ -48,6 +48,10 @@ class IqOptionWebSocketTransport(
         private set
 
     private val inbound = Channel<String>(capacity = inboundCapacity)
+
+    init {
+        require(inboundCapacity > 0) { "Inbound capacity must be positive." }
+    }
     @Volatile
     private var socket: WebSocket? = null
 
@@ -59,8 +63,8 @@ class IqOptionWebSocketTransport(
         check(endpoint.startsWith("wss://")) {
             "Only secure wss:// endpoints are allowed."
         }
-        check(state == State.DISCONNECTED || state == State.FAILED) {
-            "Transport must be disconnected before opening."
+        check(state == State.DISCONNECTED) {
+            "Transport instances are single-use; create a new instance after close or failure."
         }
 
         state = State.CONNECTING
