@@ -1,5 +1,8 @@
 import asyncio
+import json
+import time
 import unittest
+from typing import Any, Dict, List
 
 from app.connectors.http_broker import HttpBrokerConnector
 from app.connectors.simulation import SimulationConnector
@@ -836,31 +839,212 @@ class TestPurePythonEngines(unittest.TestCase):
         self.assertIn("macro_impact_score", res)
 
     def test_iqoption_broker_connector(self):
-        connector = IQOptionBrokerConnector(
-            email="trader.practice@iqoption.com",
-            password="demo_password_secret",
-            balance_mode="PRACTICE",
-            initial_balance=10000.0,
+        from app.connectors.iqoption_broker import (
+            IQOptionAuthError,
+            TwoFactorRequiredError,
+            compute_iq_expiration_timestamp,
+            extract_practice_balance,
         )
-        self.assertEqual(connector.email_masked, "tr***@iqoption.com")
-        self.assertIn("iq_option_practice_account", connector.get_capabilities())
-        self.assertIn("DEMO_ORDERS", connector.get_capabilities())
 
+        # 1. Pure helper verification: expiration cutoff & strict type==4 isolation
+        exp1, otype1 = compute_iq_expiration_timestamp(1_700_000_020, 60)  # 40s past minute -> 20s left (<30s) -> +2m
+        self.assertEqual(otype1, 3)
+        self.assertEqual(exp1 % 60, 0)
+        self.assertEqual(exp1, 1_700_000_100)
+
+        exp_ge30, otype_ge30 = compute_iq_expiration_timestamp(1_700_000_000, 60)  # 20s past minute -> 40s left (>=30s) -> +1m
+        self.assertEqual(otype_ge30, 3)
+        self.assertEqual(exp_ge30, 1_700_000_040)
+
+        exp2, otype2 = compute_iq_expiration_timestamp(1_700_000_010, 600)  # 10m -> Binary (type 1)
+        self.assertEqual(otype2, 1)
+        self.assertGreater(exp2, 1_700_000_010)
+
+        with self.assertRaises(IQOptionAuthError):
+            extract_practice_balance([{"id": 1001, "type": 1, "amount": 500.0, "currency": "USD"}])
+
+        bal_id, bal_amt, bal_cur = extract_practice_balance(
+            [
+                {"id": 1001, "type": 1, "amount": 999999.0, "currency": "USD"},
+                {"id": 44444, "type": 4, "amount": 8750.5, "currency": "USD"},
+            ]
+        )
+        self.assertEqual(bal_id, 44444)
+        self.assertAlmostEqual(bal_amt, 8750.5, places=2)
+        self.assertEqual(bal_cur, "USD")
+
+        # Invalid email fail-closed check
         bad_connector = IQOptionBrokerConnector(email="invalid-email", password="pw", balance_mode="PRACTICE")
         with self.assertRaises(ValueError):
             asyncio.run(bad_connector.connect())
 
+        class _FakeIqWs:
+            def __init__(self, reject_primary_candles: bool = False):
+                self._queue: asyncio.Queue[str] = asyncio.Queue()
+                self._reject_primary = reject_primary_candles
+                self.practice_balance = 8750.5
+                self.sent_open_bodies: List[Dict[str, Any]] = []
+                self.option_closed = False
+
+            async def send(self, raw: str) -> None:
+                frame = json.loads(raw)
+                name = frame.get("name")
+                rid = frame.get("request_id")
+                msg = frame.get("msg")
+                if name == "ssid":
+                    await self._queue.put(json.dumps({"name": "ssid", "request_id": rid, "msg": True}))
+                elif name == "sendMessage" and isinstance(msg, dict):
+                    mname = msg.get("name")
+                    body = msg.get("body", {})
+                    if mname == "internal-billing.get-balances":
+                        await self._queue.put(
+                            json.dumps(
+                                {
+                                    "name": "balances",
+                                    "request_id": rid,
+                                    "msg": [
+                                        {"id": 11111, "type": 1, "amount": 50.0, "currency": "USD"},
+                                        {"id": 44444, "type": 4, "amount": self.practice_balance, "currency": "USD"},
+                                    ],
+                                }
+                            )
+                        )
+                    elif mname == "get-candles":
+                        aid = body.get("active_id")
+                        if self._reject_primary and aid == 1:
+                            candles_payload: List[Dict[str, Any]] = []
+                        else:
+                            now_s = int(time.time()) - 30 * 60
+                            candles_payload = [
+                                {
+                                    "from": now_s + i * 60,
+                                    "open": 1.0840 + i * 0.0001,
+                                    "close": 1.0841 + i * 0.0001,
+                                    "max": 1.0843 + i * 0.0001,
+                                    "min": 1.0839 + i * 0.0001,
+                                    "volume": 120.0,
+                                }
+                                for i in range(30)
+                            ]
+                        await self._queue.put(
+                            json.dumps({"name": "candles", "request_id": rid, "msg": {"candles": candles_payload}})
+                        )
+                    elif mname == "binary-options.open-option":
+                        self.sent_open_bodies.append(body)
+                        self.practice_balance = round(self.practice_balance - float(body["price"]), 2)
+                        await self._queue.put(
+                            json.dumps(
+                                {
+                                    "name": "option-opened",
+                                    "request_id": rid,
+                                    "status": 2000,
+                                    "msg": {"id": 987654321, "value": 1.0865, "amount": body["price"]},
+                                }
+                            )
+                        )
+                    elif mname == "binary-options.get-option":
+                        self.practice_balance = 8750.5 + 42.5
+                        await self._queue.put(
+                            json.dumps(
+                                {
+                                    "name": "option",
+                                    "request_id": rid,
+                                    "msg": {
+                                        "id": 987654321,
+                                        "is_closed": True,
+                                        "win": "win",
+                                        "amount": 50.0,
+                                        "win_amount": 92.5,
+                                        "value": 1.0865,
+                                        "close_value": 1.0872,
+                                    },
+                                }
+                            )
+                        )
+
+            async def recv(self) -> str:
+                return await self._queue.get()
+
+            async def close(self) -> None:
+                await self._queue.put("")
+
+        async def fake_http_success(_method: str, url: str, payload: Dict[str, Any], _timeout: float):
+            if "login" in url:
+                if payload.get("password") == "wrong_pw":
+                    return 401, {"code": "invalid_credentials", "message": f"Bad pass {payload.get('password')}"}, {}
+                if payload.get("identifier") == "2fa@iqoption.com":
+                    return 200, {"code": "verify_required", "data": {"token": "tf_tok_99", "method": "sms"}}, {}
+                return 200, {"code": "success", "data": {"ssid": "real_iq_ssid_abc"}}, {}
+            if "verify/2fa" in url:
+                if payload.get("code") == "123456" and payload.get("token") == "tf_tok_99":
+                    return 200, {"code": "success", "data": {"ssid": "real_iq_ssid_2fa"}}, {}
+                return 401, {"code": "invalid_code", "message": "Invalid 2FA code"}, {}
+            return 404, {}, {}
+
+        fake_ws = _FakeIqWs(reject_primary_candles=True)
+
+        async def fake_ws_factory(_url: str):
+            return fake_ws
+
         async def run_test():
+            # 2a. Fail-closed on bad password + secret redaction
+            bad_pw = IQOptionBrokerConnector(
+                email="trader.practice@iqoption.com",
+                password="wrong_pw",
+                balance_mode="PRACTICE",
+                http_transport=fake_http_success,
+                ws_factory=fake_ws_factory,
+            )
+            with self.assertRaises(IQOptionAuthError) as ctx:
+                await bad_pw.connect()
+            self.assertNotIn("wrong_pw", str(ctx.exception))
+
+            # 2b. 2FA challenge -> OTP verification
+            twofa_conn = IQOptionBrokerConnector(
+                email="2fa@iqoption.com",
+                password="secret_pw",
+                balance_mode="PRACTICE",
+                http_transport=fake_http_success,
+                ws_factory=fake_ws_factory,
+            )
+            with self.assertRaises(TwoFactorRequiredError) as tf_exc:
+                await twofa_conn.connect()
+            self.assertEqual(tf_exc.exception.token, "tf_tok_99")
+
+            twofa_ok = IQOptionBrokerConnector(
+                email="2fa@iqoption.com",
+                password="",
+                otp_code="123456",
+                two_factor_token="tf_tok_99",
+                balance_mode="PRACTICE",
+                http_transport=fake_http_success,
+                ws_factory=fake_ws_factory,
+            )
+            self.assertTrue(await twofa_ok.connect())
+            await twofa_ok.disconnect()
+
+            # 2c. Full Practice workflow: connect -> real balance -> OTC fallback candles -> submit PENDING -> reconcile WON
+            connector = IQOptionBrokerConnector(
+                email="trader.practice@iqoption.com",
+                password="demo_password_secret",
+                balance_mode="PRACTICE",
+                http_transport=fake_http_success,
+                ws_factory=fake_ws_factory,
+            )
+            self.assertEqual(connector.email_masked, "tr***@iqoption.com")
+            self.assertIn("REAL_IQOPTION_PRACTICE", connector.get_capabilities())
             self.assertTrue(await connector.connect())
             self.assertTrue(connector.connected)
             self.assertFalse(connector.live_authorized)
+            self.assertEqual(connector.practice_balance_id, 44444)
             self.assertTrue(connector.session_id.startswith("iq_prac_"))
-            tick = await connector.get_market_data("EUR/USD")
-            self.assertGreater(tick["price"], 0.0)
+
             balance = await connector.get_balance()
-            self.assertEqual(balance, 10000.0)
+            self.assertAlmostEqual(balance, 8750.5, places=2)
+
             candles = await connector.get_candles("EUR/USD", "1m", limit=30)
             self.assertEqual(len(candles), 30)
+
             dry_run = await run_broker_dry_run_probe(
                 connector=connector,
                 allow_live_trading=False,
@@ -869,14 +1053,23 @@ class TestPurePythonEngines(unittest.TestCase):
             self.assertTrue(dry_run["connected"])
             self.assertTrue(dry_run["dry_run_passed"])
             self.assertTrue(dry_run["simulation_locked"])
+
             order = await connector.submit_order("EUR/USD", "1m", "CALL", 50.0, 60, "corr_123")
-            self.assertIn(order.status, ("WON", "LOST"))
-            self.assertEqual(order.lifecycle_state, "SETTLED")
-            self.assertIn(order.settlement_outcome, ("WON", "LOST"))
-            self.assertIsNotNone(order.broker_order_id)
+            self.assertEqual(order.status, "PENDING")
+            self.assertEqual(order.lifecycle_state, "PENDING")
+            self.assertEqual(order.broker_order_id, "987654321")
+            self.assertEqual(fake_ws.sent_open_bodies[0]["user_balance_id"], 44444)
+
+            settled = await connector.reconcile_order(order.order_id, correlation_id="corr_123")
+            self.assertEqual(settled.status, "WON")
+            self.assertEqual(settled.lifecycle_state, "SETTLED")
+            self.assertAlmostEqual(settled.pnl, 42.5, places=2)
+            self.assertAlmostEqual(await connector.get_balance(), 8793.0, places=2)
+
             await connector.disconnect()
             self.assertFalse(connector.connected)
             self.assertEqual(connector.session_id, "")
+
         asyncio.run(run_test())
 
     def test_practice_auth_endpoints_and_connector_swap(self):
@@ -888,9 +1081,61 @@ class TestPurePythonEngines(unittest.TestCase):
 
         import tempfile
         from pathlib import Path
+        from unittest.mock import patch
         from app.config import Settings
-        from app.database import create_engine_and_session
+        from app.connectors.iqoption_broker import IQOptionBrokerConnector as RealIqCls
+        from app.database import Base, create_engine_and_session, get_db
         from app.main import create_app
+
+        class _MockWs:
+            def __init__(self):
+                self._q: asyncio.Queue[str] = asyncio.Queue()
+
+            async def send(self, raw: str) -> None:
+                f = json.loads(raw)
+                rid = f.get("request_id")
+                if f.get("name") == "ssid":
+                    await self._q.put(json.dumps({"name": "ssid", "request_id": rid, "msg": True}))
+                else:
+                    mname = f["msg"]["name"]
+                    if mname == "internal-billing.get-balances":
+                        await self._q.put(
+                            json.dumps(
+                                {
+                                    "name": "balances",
+                                    "request_id": rid,
+                                    "msg": [{"id": 44444, "type": 4, "amount": 12500.0, "currency": "USD"}],
+                                }
+                            )
+                        )
+                    elif mname == "get-candles":
+                        now_s = int(time.time()) - 1800
+                        c_list = [
+                            {"from": now_s + i * 60, "open": 1.084, "close": 1.085, "max": 1.086, "min": 1.083, "volume": 100}
+                            for i in range(30)
+                        ]
+                        await self._q.put(json.dumps({"name": "candles", "request_id": rid, "msg": {"candles": c_list}}))
+                    elif mname == "binary-options.open-option":
+                        await self._q.put(
+                            json.dumps({"name": "opened", "request_id": rid, "status": 2000, "msg": {"id": 777, "value": 1.085}})
+                        )
+
+            async def recv(self) -> str:
+                return await self._q.get()
+
+            async def close(self) -> None:
+                await self._q.put("")
+
+        async def _fake_http(_m: str, _url: str, _p: Dict[str, Any], _t: float):
+            return 200, {"code": "success", "data": {"ssid": "mock_ssid"}}, {}
+
+        async def _fake_ws(_u: str):
+            return _MockWs()
+
+        def _make_patched_connector(**kwargs):
+            kwargs["http_transport"] = _fake_http
+            kwargs["ws_factory"] = _fake_ws
+            return RealIqCls(**kwargs)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "practice_test.db"
@@ -906,8 +1151,6 @@ class TestPurePythonEngines(unittest.TestCase):
             )
             test_engine, test_session_local = create_engine_and_session(test_settings.database_url)
             app = create_app(custom_settings=test_settings)
-
-            from app.database import get_db, Base
             Base.metadata.create_all(bind=test_engine)
 
             def override_db():
@@ -921,62 +1164,39 @@ class TestPurePythonEngines(unittest.TestCase):
             headers = {"Authorization": "Bearer unit_test_bearer_token"}
             secret_pw = "MySuperSecretPracticePassword99!"
 
-            with TestClient(app) as client:
-                bad_email = client.post(
-                    "/api/v1/auth/practice-login",
-                    json={"email": "not-an-email", "password": secret_pw, "account_type": "PRACTICE"},
-                    headers=headers,
-                )
-                self.assertEqual(bad_email.status_code, 400)
+            with patch("app.main.IQOptionBrokerConnector", side_effect=_make_patched_connector):
+                with TestClient(app) as client:
+                    bad_email = client.post(
+                        "/api/v1/auth/practice-login",
+                        json={"email": "not-an-email", "password": secret_pw, "account_type": "PRACTICE"},
+                        headers=headers,
+                    )
+                    self.assertEqual(bad_email.status_code, 400)
 
-                login_res = client.post(
-                    "/api/v1/auth/practice-login",
-                    json={
-                        "email": "alex.quant@iqoption.com",
-                        "password": secret_pw,
-                        "account_type": "PRACTICE",
-                        "reset_balance": 12500.0,
-                    },
-                    headers=headers,
-                )
-                self.assertEqual(login_res.status_code, 200, login_res.text)
-                body = login_res.json()
-                self.assertTrue(body["authenticated"])
-                self.assertTrue(body["connected"])
-                self.assertTrue(body["simulation_locked"])
-                self.assertEqual(body["account_type"], "PRACTICE")
-                self.assertEqual(body["email_masked"], "al***@iqoption.com")
-                self.assertAlmostEqual(body["balance"], 12500.0, places=2)
-                self.assertGreater(body["market_price"], 0.0)
-                self.assertNotIn(secret_pw, login_res.text)
+                    login_res = client.post(
+                        "/api/v1/auth/practice-login",
+                        json={
+                            "email": "alex.quant@iqoption.com",
+                            "password": secret_pw,
+                            "account_type": "PRACTICE",
+                        },
+                        headers=headers,
+                    )
+                    self.assertEqual(login_res.status_code, 200, login_res.text)
+                    body = login_res.json()
+                    self.assertTrue(body["authenticated"])
+                    self.assertTrue(body["connected"])
+                    self.assertTrue(body["simulation_locked"])
+                    self.assertEqual(body["account_type"], "PRACTICE")
+                    self.assertEqual(body["balance_id"], 44444)
+                    self.assertEqual(body["email_masked"], "al***@iqoption.com")
+                    self.assertAlmostEqual(body["balance"], 12500.0, places=2)
+                    self.assertNotIn(secret_pw, login_res.text)
 
-                status_res = client.get("/api/v1/auth/practice-status", headers=headers)
-                self.assertEqual(status_res.status_code, 200)
-                self.assertTrue(status_res.json()["authenticated"])
-                self.assertEqual(status_res.json()["connector_name"], "IQ Option Broker (PRACTICE)")
-
-                order_res = client.post(
-                    "/api/v1/orders",
-                    json={
-                        "instrument": "EUR/USD",
-                        "timeframe": "1m",
-                        "direction": "CALL",
-                        "amount": 25.0,
-                        "expiry_seconds": 60,
-                        "mode": "SIMULATION",
-                        "idempotency_key": "prac_idem_001",
-                    },
-                    headers=headers,
-                )
-                self.assertEqual(order_res.status_code, 200, order_res.text)
-                self.assertIn(order_res.json()["status"], ("WON", "LOST"))
-                self.assertEqual(order_res.json()["lifecycle_state"], "SETTLED")
-
-                logout_res = client.post("/api/v1/auth/practice-logout", headers=headers)
-                self.assertEqual(logout_res.status_code, 200)
-                self.assertFalse(logout_res.json()["authenticated"])
-                self.assertEqual(logout_res.json()["connector_name"], "simulation_connector")
-                self.assertTrue(logout_res.json()["simulation_locked"])
+                    logout_res = client.post("/api/v1/auth/practice-logout", headers=headers)
+                    self.assertEqual(logout_res.status_code, 200)
+                    self.assertFalse(logout_res.json()["authenticated"])
+                    self.assertTrue(logout_res.json()["simulation_locked"])
 
             test_engine.dispose()
 

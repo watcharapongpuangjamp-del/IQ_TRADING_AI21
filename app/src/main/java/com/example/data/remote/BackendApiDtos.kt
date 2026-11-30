@@ -953,6 +953,8 @@ data class PracticeLoginRequestDto(
     val email: String,
     val password: String,
     val account_type: String = "PRACTICE",
+    val otp_code: String? = null,
+    val two_factor_token: String? = null,
     val reset_balance: Double? = null
 )
 
@@ -964,6 +966,11 @@ data class PracticeSessionResponseDto(
     val account_type: String = "PRACTICE",
     val connector_name: String = "IQ Option Broker (PRACTICE)",
     val balance: Double = 10000.0,
+    val balance_id: Long? = null,
+    val currency: String = "USD",
+    val requires_2fa: Boolean = false,
+    val two_factor_token: String = "",
+    val two_factor_method: String = "",
     val latency_ms: Double = 0.0,
     val market_price: Double = 0.0,
     val simulation_locked: Boolean = true,
@@ -985,12 +992,18 @@ data class PracticeSessionResponseDto(
         connected = connected,
         connectorName = connector_name,
         practiceBalance = balance,
+        practiceBalanceId = balance_id,
+        currency = currency,
         marketPrice = market_price,
         latencyMs = latency_ms,
         rememberSession = rememberSession,
         statusDetail = status_detail,
         sessionId = session_id,
-        hasSavedCredentials = rawEmail.isNotBlank()
+        hasSavedCredentials = rawEmail.isNotBlank(),
+        requiresTwoFactor = requires_2fa,
+        twoFactorToken = two_factor_token,
+        twoFactorMethod = two_factor_method,
+        isRealBrokerSession = authenticated && connected
     )
 }
 

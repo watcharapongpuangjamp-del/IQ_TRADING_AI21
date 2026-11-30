@@ -38,6 +38,7 @@ class ExampleRobolectricTest {
       }
     }
     composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("auth_mode_iq_direct").assertExists()
     composeTestRule.onNodeWithTag("auth_signin_button").assertExists()
     composeTestRule.onNodeWithTag("auth_quick_demo_button").assertExists()
     composeTestRule.onNodeWithTag("auth_email_input").assertExists()
@@ -54,6 +55,120 @@ class ExampleRobolectricTest {
       composeTestRule.onAllNodesWithTag("practice_account_card").fetchSemanticsNodes().isNotEmpty()
     }
     composeTestRule.onNodeWithTag("practice_account_card").assertExists()
+    composeTestRule.onNodeWithTag("sync_practice_balance_button").assertExists()
     composeTestRule.onNodeWithTag("sign_out_button").assertExists()
   }
+
+  @Test
+  fun `iq option direct protocol codec and practice lock enforce 2fa and strict type 4 isolation`() =
+    kotlinx.coroutines.runBlocking {
+      val codec = com.example.data.remote.IqOptionProtocolCodec
+
+      // 1. Auth JSON + Set-Cookie parsing + 2FA challenge + secret redaction
+      val okJson = codec.parseAuthResponse(
+        statusCode = 200,
+        rawBody = """{"code":"success","data":{"ssid":"ssid_token_abc123"}}"""
+      )
+      org.junit.Assert.assertTrue(okJson is com.example.data.remote.AuthParseResult.Success)
+      assertEquals("ssid_token_abc123", (okJson as com.example.data.remote.AuthParseResult.Success).ssid)
+
+      val okCookie = codec.parseAuthResponse(
+        statusCode = 200,
+        rawBody = """{"code":"success","data":{}}""",
+        setCookieHeaders = listOf("ssid=cookie_ssid_789; Path=/; HttpOnly")
+      )
+      assertEquals("cookie_ssid_789", (okCookie as com.example.data.remote.AuthParseResult.Success).ssid)
+
+      val twoFa = codec.parseAuthResponse(
+        statusCode = 200,
+        rawBody = """{"code":"verify_required","data":{"token":"tf_xyz_99","method":"sms"}}"""
+      )
+      org.junit.Assert.assertTrue(twoFa is com.example.data.remote.AuthParseResult.RequiresTwoFactor)
+      assertEquals("tf_xyz_99", (twoFa as com.example.data.remote.AuthParseResult.RequiresTwoFactor).token)
+
+      val badAuth = codec.parseAuthResponse(
+        statusCode = 401,
+        rawBody = """{"code":"invalid_credentials","message":"Wrong pass SuperSecretPw!"}""",
+        secretsToRedact = arrayOf("SuperSecretPw!")
+      )
+      org.junit.Assert.assertTrue(badAuth is com.example.data.remote.AuthParseResult.Failure)
+      val failMsg = (badAuth as com.example.data.remote.AuthParseResult.Failure).message
+      org.junit.Assert.assertFalse(failMsg.contains("SuperSecretPw!"))
+      org.junit.Assert.assertTrue(failMsg.contains("[REDACTED]"))
+
+      // 2. Strict PRACTICE balance (type == 4) isolation — reject REAL-only accounts (type == 1)
+      val realOnlyBalances = org.json.JSONArray("""[{"id":1001,"type":1,"amount":5000.0,"currency":"USD"}]""")
+      assertEquals(null, codec.selectPracticeBalance(realOnlyBalances))
+
+      val mixedBalances = org.json.JSONArray(
+        """[{"id":1001,"type":1,"amount":99999.0,"currency":"USD"},{"id":44444,"type":4,"amount":8750.5,"currency":"USD"}]"""
+      )
+      val picked = codec.selectPracticeBalance(mixedBalances)
+      org.junit.Assert.assertNotNull(picked)
+      assertEquals(44444L, picked?.balanceId)
+      assertEquals(8750.5, picked?.amount ?: 0.0, 1e-6)
+      assertEquals("USD", picked?.currency)
+
+      // 3. OTC fallback active IDs & candle parsing
+      val candleArr = org.json.JSONArray(
+        """[{"from":1700000000,"open":1.0840,"close":1.0845,"max":1.0848,"min":1.0838,"volume":110}]"""
+      )
+      val parsedCandles = codec.parseCandlesArray(candleArr)
+      assertEquals(1, parsedCandles.size)
+      assertEquals(1_700_000_000_000L, parsedCandles.first().timestampMillis)
+
+      // 4. Open-option payload & settlement parsing
+      val openBody = codec.buildOpenOptionBody(44444L, 1, 3, "CALL", 1_700_000_100L, 25.0, 85)
+      assertEquals(44444L, openBody.getLong("user_balance_id"))
+      assertEquals("call", openBody.getString("direction"))
+
+      val winMsg = org.json.JSONObject(
+        """{"id":987654,"is_closed":true,"win":"win","amount":25.0,"win_amount":46.25,"value":1.0845,"close_value":1.0852}"""
+      )
+      val settlement = codec.parseOptionSettlement(winMsg, fallbackStake = 25.0, fallbackEntryPrice = 1.0845)
+      org.junit.Assert.assertNotNull(settlement)
+      org.junit.Assert.assertTrue(settlement?.won == true)
+      assertEquals(21.25, settlement?.pnl ?: 0.0, 1e-6)
+      assertEquals(1.0852, settlement?.exitPrice ?: 0.0, 1e-6)
+
+      val loseMsg = org.json.JSONObject(
+        """{"id":987655,"is_closed":true,"win":"loose","amount":25.0,"win_amount":0.0,"value":1.0850,"close_value":1.0842}"""
+      )
+      val lossSettlement = codec.parseOptionSettlement(loseMsg, fallbackStake = 25.0, fallbackEntryPrice = 1.0850)
+      org.junit.Assert.assertFalse(lossSettlement?.won == true)
+      assertEquals(-25.0, lossSettlement?.pnl ?: 0.0, 1e-6)
+
+      // 5. Real local HttpServer integration probe with IqOptionDirectClient (2FA & 401 fail-closed)
+      val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+      server.createContext("/api/v2/login") { ex ->
+        val reqStr = ex.requestBody.bufferedReader().readText()
+        val (code, respJson) = if (reqStr.contains("wrong_pw")) {
+          401 to """{"code":"invalid_credentials","message":"Invalid credentials"}"""
+        } else {
+          200 to """{"code":"verify_required","data":{"token":"local_tf_123","method":"sms"}}"""
+        }
+        val bytes = respJson.toByteArray(Charsets.UTF_8)
+        ex.responseHeaders.add("Content-Type", "application/json")
+        ex.sendResponseHeaders(code, bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
+      }
+      server.start()
+      try {
+        val base = "http://127.0.0.1:${server.address.port}"
+        val directClient = com.example.data.remote.IqOptionDirectClient(
+          loginUrl = "$base/api/v2/login",
+          verify2faUrl = "$base/api/v2/verify/2fa",
+          wsUrl = "ws://127.0.0.1:${server.address.port}/ws"
+        )
+        val errOutcome = directClient.signInAndConnect("trader@iqoption.com", "wrong_pw")
+        org.junit.Assert.assertTrue(errOutcome is com.example.data.remote.IqOptionAuthOutcome.Error)
+        org.junit.Assert.assertFalse(directClient.isConnected)
+
+        val tfOutcome = directClient.signInAndConnect("trader@iqoption.com", "right_pw")
+        org.junit.Assert.assertTrue(tfOutcome is com.example.data.remote.IqOptionAuthOutcome.RequiresTwoFactor)
+        assertEquals("local_tf_123", (tfOutcome as com.example.data.remote.IqOptionAuthOutcome.RequiresTwoFactor).twoFactorToken)
+      } finally {
+        server.stop(0)
+      }
+    }
 }

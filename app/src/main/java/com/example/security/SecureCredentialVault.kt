@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.IntegrationSettings
@@ -28,7 +29,7 @@ private val Context.integrationDataStore: DataStore<Preferences> by preferencesD
 
 /**
  * Hardware-backed AES-256-GCM credential vault using AndroidKeyStore.
- * Encrypts Telegram Bot Token, FastAPI Bearer Token, and Practice Account session credentials
+ * Encrypts Telegram Bot Token, FastAPI Bearer Token, IQ Option SSID, and Practice Account session credentials
  * locally on-device (excluded from Auto-Backup).
  */
 class SecureCredentialVault(context: Context) {
@@ -56,6 +57,8 @@ class SecureCredentialVault(context: Context) {
         val PRACTICE_SESSION_ID = stringPreferencesKey("practice_session_id")
         val PRACTICE_CONNECTOR_NAME = stringPreferencesKey("practice_connector_name")
         val PRACTICE_BALANCE = doublePreferencesKey("practice_balance")
+        val PRACTICE_BALANCE_ID = longPreferencesKey("practice_balance_id")
+        val PRACTICE_CURRENCY = stringPreferencesKey("practice_currency")
         val PRACTICE_STATUS_DETAIL = stringPreferencesKey("practice_status_detail")
         val SELECTED_ML_MODEL_ID = stringPreferencesKey("selected_ml_model_id")
     }
@@ -81,6 +84,7 @@ class SecureCredentialVault(context: Context) {
         val remember = prefs[Keys.PRACTICE_REMEMBER] ?: true
         val persistedAuth = prefs[Keys.PRACTICE_AUTHENTICATED] ?: false
         val mode = PracticeConnectionMode.safeValueOf(prefs[Keys.PRACTICE_MODE])
+        val balId = prefs[Keys.PRACTICE_BALANCE_ID]?.takeIf { it > 0L }
         PracticeSessionState(
             isAuthenticated = persistedAuth && remember,
             email = savedEmail,
@@ -88,19 +92,25 @@ class SecureCredentialVault(context: Context) {
             displayName = prefs[Keys.PRACTICE_DISPLAY_NAME].orEmpty().ifBlank { "Practice Trader" },
             accountType = "PRACTICE",
             connectionMode = mode,
-            connected = persistedAuth && remember,
+            connected = persistedAuth && remember && mode == PracticeConnectionMode.STANDALONE_ON_DEVICE,
             connectorName = prefs[Keys.PRACTICE_CONNECTOR_NAME].orEmpty().ifBlank {
-                if (mode == PracticeConnectionMode.HYBRID_BACKEND) "IQ Option Broker (PRACTICE)"
-                else "Local On-Device Practice"
+                when (mode) {
+                    PracticeConnectionMode.IQ_OPTION_DIRECT -> "IQ Option Practice (Real)"
+                    PracticeConnectionMode.HYBRID_BACKEND -> "IQ Option Broker (PRACTICE)"
+                    PracticeConnectionMode.STANDALONE_ON_DEVICE -> "Local On-Device Practice"
+                }
             },
             practiceBalance = prefs[Keys.PRACTICE_BALANCE] ?: 10000.0,
+            practiceBalanceId = balId,
+            currency = prefs[Keys.PRACTICE_CURRENCY].orEmpty().ifBlank { "USD" },
             rememberSession = remember,
             statusDetail = prefs[Keys.PRACTICE_STATUS_DETAIL].orEmpty().ifBlank {
                 if (persistedAuth && remember) "เชื่อมต่อบัญชี Practice พร้อมทดสอบ"
-                else "กรุณาลงชื่อเข้าใช้บัญชี Practice เพื่อเริ่มทดสอบการเทรด"
+                else "กรุณาลงชื่อเข้าใช้บัญชี IQ Option Practice เพื่อเริ่มทดสอบการเทรด"
             },
             sessionId = prefs[Keys.PRACTICE_SESSION_ID].orEmpty(),
-            hasSavedCredentials = savedEmail.isNotBlank() && hasPassword
+            hasSavedCredentials = savedEmail.isNotBlank() && hasPassword,
+            isRealBrokerSession = persistedAuth && remember && mode != PracticeConnectionMode.STANDALONE_ON_DEVICE
         )
     }
 
@@ -125,7 +135,10 @@ class SecureCredentialVault(context: Context) {
         connectorName: String,
         sessionId: String,
         balance: Double,
-        statusDetail: String
+        statusDetail: String,
+        balanceId: Long? = null,
+        currency: String = "USD",
+        iqSsid: String? = null
     ) {
         if (email != null) {
             if (email.isBlank()) removeEncryptedSecret(KEY_PRACTICE_EMAIL)
@@ -137,6 +150,12 @@ class SecureCredentialVault(context: Context) {
         } else if (!rememberSession) {
             removeEncryptedSecret(KEY_PRACTICE_PASSWORD)
         }
+        if (iqSsid != null) {
+            if (iqSsid.isBlank() || !rememberSession) removeEncryptedSecret(KEY_IQ_SSID)
+            else storeEncryptedSecret(KEY_IQ_SSID, iqSsid.trim())
+        } else if (!rememberSession) {
+            removeEncryptedSecret(KEY_IQ_SSID)
+        }
 
         appContext.integrationDataStore.edit { prefs ->
             prefs[Keys.PRACTICE_AUTHENTICATED] = authenticated
@@ -146,11 +165,18 @@ class SecureCredentialVault(context: Context) {
             prefs[Keys.PRACTICE_CONNECTOR_NAME] = connectorName
             prefs[Keys.PRACTICE_SESSION_ID] = sessionId
             prefs[Keys.PRACTICE_BALANCE] = balance
+            if (balanceId != null && balanceId > 0L) {
+                prefs[Keys.PRACTICE_BALANCE_ID] = balanceId
+            } else {
+                prefs.remove(Keys.PRACTICE_BALANCE_ID)
+            }
+            prefs[Keys.PRACTICE_CURRENCY] = currency.ifBlank { "USD" }
             prefs[Keys.PRACTICE_STATUS_DETAIL] = statusDetail
         }
     }
 
     suspend fun clearPracticeSession(clearSavedCredentials: Boolean) {
+        removeEncryptedSecret(KEY_IQ_SSID)
         if (clearSavedCredentials) {
             removeEncryptedSecret(KEY_PRACTICE_EMAIL)
             removeEncryptedSecret(KEY_PRACTICE_PASSWORD)
@@ -158,6 +184,7 @@ class SecureCredentialVault(context: Context) {
         appContext.integrationDataStore.edit { prefs ->
             prefs[Keys.PRACTICE_AUTHENTICATED] = false
             prefs[Keys.PRACTICE_SESSION_ID] = ""
+            prefs.remove(Keys.PRACTICE_BALANCE_ID)
             prefs[Keys.PRACTICE_STATUS_DETAIL] = "ออกจากระบบบัญชี Practice แล้ว"
         }
     }
@@ -165,6 +192,8 @@ class SecureCredentialVault(context: Context) {
     fun getPracticeEmail(): String? = readEncryptedSecret(KEY_PRACTICE_EMAIL)
 
     fun getPracticePassword(): String? = readEncryptedSecret(KEY_PRACTICE_PASSWORD)
+
+    fun getIqOptionSsid(): String? = readEncryptedSecret(KEY_IQ_SSID)
 
     suspend fun saveIntegrationSettings(
         backendBaseUrl: String,
@@ -278,6 +307,7 @@ class SecureCredentialVault(context: Context) {
         private const val KEY_TELEGRAM_TOKEN = "enc_telegram_bot_token"
         private const val KEY_PRACTICE_EMAIL = "enc_practice_email"
         private const val KEY_PRACTICE_PASSWORD = "enc_practice_password"
+        private const val KEY_IQ_SSID = "enc_iq_option_ssid"
         const val DEFAULT_LOCAL_MODEL_ID = "local_xgb_ensemble"
 
         fun maskEmail(email: String?): String {

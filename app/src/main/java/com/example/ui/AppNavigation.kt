@@ -432,6 +432,7 @@ private fun LocalTradingShell(
                                 isAuthBusy = isAuthBusy,
                                 onSignInPractice = viewModel::signInPracticeAccount,
                                 onTestPracticeConnection = viewModel::testPracticeConnection,
+                                onSyncPracticeBalance = viewModel::syncPracticeBalance,
                                 onSignOutPractice = viewModel::signOutPracticeAccount
                             )
                         }

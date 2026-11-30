@@ -1024,12 +1024,14 @@ class BackendConnectorClient {
         password: String,
         displayName: String = "Practice Trader",
         rememberSession: Boolean = true,
+        otpCode: String? = null,
+        twoFactorToken: String? = null,
         resetBalance: Double? = null
     ): Result<PracticeSessionState> {
         if (!isValidHttpUrl(baseUrl)) {
             return Result.failure(IllegalArgumentException("กรุณาระบุ FastAPI Backend URL ที่ถูกต้อง (http:// หรือ https://)"))
         }
-        val hasSecret = !bearerToken.isNullOrBlank() || password.isNotBlank()
+        val hasSecret = !bearerToken.isNullOrBlank() || password.isNotBlank() || !otpCode.isNullOrBlank()
         if (!isSafeTokenTransport(baseUrl, hasSecret)) {
             return Result.failure(IllegalStateException("ไม่อนุญาตส่งข้อมูลลงชื่อเข้าใช้ผ่าน http:// ไปยังโฮสต์ภายนอก — กรุณาใช้ https://"))
         }
@@ -1040,6 +1042,8 @@ class BackendConnectorClient {
                     email = email.trim(),
                     password = password,
                     account_type = "PRACTICE",
+                    otp_code = otpCode?.trim()?.takeIf { it.isNotBlank() },
+                    two_factor_token = twoFactorToken?.trim()?.takeIf { it.isNotBlank() },
                     reset_balance = resetBalance
                 )
             )
@@ -1055,7 +1059,8 @@ class BackendConnectorClient {
                 val detail = SecretRedactor.redact(
                     response.errorBody()?.string()?.take(200),
                     bearerToken,
-                    password
+                    password,
+                    otpCode
                 )
                 Result.failure(
                     IllegalStateException(
@@ -1067,7 +1072,7 @@ class BackendConnectorClient {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val safeError = SecretRedactor.redact(e.localizedMessage, bearerToken, password)
+            val safeError = SecretRedactor.redact(e.localizedMessage, bearerToken, password, otpCode)
                 .ifBlank { "Practice login failed" }
             Result.failure(IllegalStateException(safeError))
         }

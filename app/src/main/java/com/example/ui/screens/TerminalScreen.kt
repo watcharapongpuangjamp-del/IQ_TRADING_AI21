@@ -57,6 +57,7 @@ import com.example.model.RiskPolicy
 import com.example.model.SUPPORTED_INSTRUMENTS
 import com.example.model.SelectableMlModel
 import com.example.model.StrategyConfig
+import com.example.model.StreamTransportMode
 import com.example.model.Timeframe
 import com.example.model.TradeDirection
 import com.example.model.UserProfile
@@ -122,13 +123,15 @@ fun TerminalScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val isLiveBrokerTransport = terminalState.streamTransport == StreamTransportMode.IQ_OPTION_WS &&
+                                terminalState.wsState.marketConnected
                             Box(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (riskPolicy.emergencyStopped) tradingColors.bearish
-                                        else if (backendConnected) tradingColors.bullish
+                                        else if (backendConnected || isLiveBrokerTransport) tradingColors.bullish
                                         else tradingColors.cyan
                                     )
                             )
@@ -139,8 +142,10 @@ fun TerminalScreen(
                             )
                         }
                         val ws = terminalState.wsState
+                        val isIqWs = terminalState.streamTransport == StreamTransportMode.IQ_OPTION_WS && ws.marketConnected
                         val activeWsChannels = listOf(ws.marketConnected, ws.signalConnected, ws.systemConnected).count { it }
                         val wsStatusLabel = when {
+                            isIqWs -> "IQ Option Live WS • Practice Connected"
                             activeWsChannels > 0 -> "WS Channels $activeWsChannels/3 (Market•Signal•Sys)"
                             ws.isFallbackPolling -> "Fallback Polling (Retry #${ws.reconnectAttempt})"
                             backendConnected -> "REST Connected"
@@ -149,7 +154,7 @@ fun TerminalScreen(
                         Text(
                             text = wsStatusLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (activeWsChannels > 0) tradingColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (activeWsChannels > 0 || isIqWs) tradingColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("ws_channel_status_label")
                         )
                         Text(

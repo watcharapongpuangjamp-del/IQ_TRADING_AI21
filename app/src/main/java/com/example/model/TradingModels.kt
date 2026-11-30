@@ -256,6 +256,7 @@ enum class AlignmentState(val labelTh: String) {
 
 enum class StreamTransportMode(val label: String) {
     LOCAL_SIMULATION("Built-in Sim"),
+    IQ_OPTION_WS("IQ Option WS Live"),
     FASTAPI_REST("FastAPI REST"),
     FASTAPI_WEBSOCKET("FastAPI WS Live")
 }
@@ -649,18 +650,22 @@ data class IQAirReport(
 )
 
 enum class PracticeConnectionMode(val label: String, val subtitle: String) {
+    IQ_OPTION_DIRECT(
+        label = "IQ Option จริง (บนมือถือ)",
+        subtitle = "เชื่อมต่อบัญชี Practice ของ IQ Option จริงตรงจากมือถือ ใช้ยอด Practice จริงในการทดสอบเทรด"
+    ),
     STANDALONE_ON_DEVICE(
-        label = "Standalone Practice",
-        subtitle = "ทำงานสมบูรณ์บนมือถือทันที (Room SQLite + On-Device ML)"
+        label = "Standalone Sim",
+        subtitle = "จำลองในเครื่อง 100% (Room SQLite + On-Device ML ไม่ต้องต่อเน็ต)"
     ),
     HYBRID_BACKEND(
         label = "Hybrid FastAPI",
-        subtitle = "เชื่อมต่อ Python FastAPI + IQ Option Practice Broker"
+        subtitle = "เชื่อมต่อผ่าน Python FastAPI + IQ Option Practice Broker"
     );
 
     companion object {
         fun safeValueOf(raw: String?): PracticeConnectionMode =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: STANDALONE_ON_DEVICE
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: IQ_OPTION_DIRECT
     }
 }
 
@@ -670,16 +675,22 @@ data class PracticeSessionState(
     val emailMasked: String = "",
     val displayName: String = "Practice Trader",
     val accountType: String = "PRACTICE",
-    val connectionMode: PracticeConnectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE,
+    val connectionMode: PracticeConnectionMode = PracticeConnectionMode.IQ_OPTION_DIRECT,
     val connected: Boolean = false,
-    val connectorName: String = "Local On-Device Practice",
+    val connectorName: String = "IQ Option Practice (Real)",
     val practiceBalance: Double = 10000.0,
+    val practiceBalanceId: Long? = null,
+    val currency: String = "USD",
     val marketPrice: Double = 0.0,
     val latencyMs: Double = 0.0,
     val rememberSession: Boolean = true,
-    val statusDetail: String = "กรุณาลงชื่อเข้าใช้บัญชี Practice เพื่อเริ่มทดสอบการเทรด",
+    val statusDetail: String = "กรุณาลงชื่อเข้าใช้บัญชี IQ Option Practice เพื่อเริ่มทดสอบการเทรด",
     val sessionId: String = "",
-    val hasSavedCredentials: Boolean = false
+    val hasSavedCredentials: Boolean = false,
+    val requiresTwoFactor: Boolean = false,
+    val twoFactorToken: String = "",
+    val twoFactorMethod: String = "",
+    val isRealBrokerSession: Boolean = false
 )
 
 enum class MlModelOrigin(val label: String) {

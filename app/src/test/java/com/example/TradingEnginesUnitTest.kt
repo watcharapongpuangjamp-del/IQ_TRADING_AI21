@@ -1120,6 +1120,24 @@ class TradingEnginesUnitTest {
         assertFalse(redacted.contains("MySecretPracticePass99!"))
         assertTrue(redacted.contains("[REDACTED]"))
     }
+
+    @Test
+    fun phase12_iqOptionExpirationAndActiveIds_pureJvm() {
+        val codec = com.example.data.remote.IqOptionProtocolCodec
+
+        val (expCutoff, typeTurbo) = codec.computeExpirationTimestamp(1_700_000_020L, 60)
+        assertEquals(3, typeTurbo)
+        assertEquals(1_700_000_100L, expCutoff)
+
+        val (expNextMin, typeTurbo2) = codec.computeExpirationTimestamp(1_700_000_000L, 60)
+        assertEquals(3, typeTurbo2)
+        assertEquals(1_700_000_040L, expNextMin)
+
+        val (_, typeBinary) = codec.computeExpirationTimestamp(1_700_000_010L, 600)
+        assertEquals(1, typeBinary)
+
+        assertEquals(listOf(1, 76), codec.candidateActiveIds("EUR/USD"))
+    }
 }
 
 private class InMemoryTradingDao : com.example.data.local.TradingDao {

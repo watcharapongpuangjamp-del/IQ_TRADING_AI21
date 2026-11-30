@@ -14,7 +14,11 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.connectors.http_broker import HttpBrokerConnector
-from app.connectors.iqoption_broker import IQOptionBrokerConnector
+from app.connectors.iqoption_broker import (
+    IQOptionAuthError,
+    IQOptionBrokerConnector,
+    TwoFactorRequiredError,
+)
 from app.connectors.simulation import INSTRUMENT_SPECS, SimulationConnector
 from app.database import SessionLocal, engine, ensure_schema_migrations, get_db
 from app.engines.backtest_engine import WalkForwardBacktestEngine
@@ -107,8 +111,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         connector = IQOptionBrokerConnector(
             email=settings.iqoption_email,
             password=settings.iqoption_password,
-            balance_mode=settings.iqoption_balance_mode,
-            initial_balance=10000.0,
+            balance_mode="PRACTICE",
+            initial_balance=0.0,
         )
     else:
         connector = SimulationConnector(initial_balance=10000.0)
@@ -125,7 +129,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI):
         ensure_schema_migrations(engine)
         if settings.broker_adapter.strip().lower() in ("http", "iqoption"):
-            await connector.connect()
+            try:
+                await connector.connect()
+            except Exception:
+                pass
         db = SessionLocal()
         try:
             seed_initial_records(db)
@@ -133,7 +140,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             db.close()
         yield
         if settings.broker_adapter.strip().lower() in ("http", "iqoption"):
-            await connector.disconnect()
+            try:
+                await connector.disconnect()
+            except Exception:
+                pass
 
     application = FastAPI(
         title=settings.app_name,
@@ -1086,10 +1096,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Please enter a valid email address for Practice sign-in.",
             )
-        if not payload.password.strip():
+        if not payload.password.strip() and not (payload.two_factor_token and payload.otp_code):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Password is required for Practice account sign-in.",
+                detail="Password is required for IQ Option Practice account sign-in.",
             )
 
         t0 = time.perf_counter()
@@ -1097,22 +1107,59 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             email=email,
             password=payload.password,
             balance_mode="PRACTICE",
-            initial_balance=payload.reset_balance or 10000.0,
+            initial_balance=payload.reset_balance or 0.0,
+            otp_code=(payload.otp_code or "").strip(),
+            two_factor_token=(payload.two_factor_token or "").strip(),
         )
-        await practice_connector.connect()
+        try:
+            await practice_connector.connect()
+        except TwoFactorRequiredError as two_fa:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return PracticeSessionResponse(
+                authenticated=False,
+                connected=False,
+                email_masked=practice_connector.email_masked,
+                account_type="PRACTICE",
+                connector_name=practice_connector.name,
+                balance=0.0,
+                requires_2fa=True,
+                two_factor_token=two_fa.token,
+                two_factor_method=two_fa.method,
+                latency_ms=latency_ms,
+                market_price=0.0,
+                simulation_locked=True,
+                session_id="",
+                status_detail=two_fa.detail,
+                checked_at=datetime.now(timezone.utc),
+            )
+        except (IQOptionAuthError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Unable to connect to IQ Option Practice servers: {exc}",
+            ) from exc
+
         connector = practice_connector
         application.state.connector = practice_connector
         execution_engine.set_connector(practice_connector)
         application.state.practice_authenticated = True
         application.state.practice_email_masked = practice_connector.email_masked
 
-        # Keep execution strictly locked to SIMULATION / PRACTICE
+        balance = await practice_connector.get_balance()
+        market_price = 0.0
+        try:
+            tick = await practice_connector.get_market_data("EUR/USD")
+            market_price = float(tick.get("price", 0.0))
+        except Exception:
+            market_price = 0.0
+
+        # Keep execution strictly locked to SIMULATION / PRACTICE and sync real Practice balance
         state = TradeExecutionEngine.get_or_create_state(db)
         state.execution_mode = ExecutionMode.SIMULATION.value
+        state.simulation_balance = balance
         db.commit()
 
-        tick = await practice_connector.get_market_data("EUR/USD")
-        balance = await practice_connector.get_balance()
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return PracticeSessionResponse(
             authenticated=True,
@@ -1121,11 +1168,17 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             account_type="PRACTICE",
             connector_name=practice_connector.name,
             balance=balance,
+            balance_id=practice_connector.practice_balance_id,
+            currency=practice_connector.currency,
+            requires_2fa=False,
             latency_ms=latency_ms,
-            market_price=float(tick.get("price", 0.0)),
+            market_price=market_price,
             simulation_locked=True,
             session_id=practice_connector.session_id,
-            status_detail=f"Practice session active for {practice_connector.email_masked} (SIMULATION locked).",
+            status_detail=(
+                f"IQ Option Practice connected ({practice_connector.email_masked}, "
+                f"Balance ID #{practice_connector.practice_balance_id}, {practice_connector.currency} {balance:,.2f})."
+            ),
             checked_at=datetime.now(timezone.utc),
         )
 
@@ -1142,11 +1195,15 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         balance = 0.0
         if connected:
             try:
-                tick = await connector.get_market_data("EUR/USD")
-                market_price = float(tick.get("price", 0.0))
                 balance = float(await connector.get_balance())
             except Exception:
                 connected = False
+            if connected:
+                try:
+                    tick = await connector.get_market_data("EUR/USD")
+                    market_price = float(tick.get("price", 0.0))
+                except Exception:
+                    market_price = 0.0
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         email_masked = (
             connector.email_masked
@@ -1154,6 +1211,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             else getattr(application.state, "practice_email_masked", "practice@local")
         )
         session_id = connector.session_id if isinstance(connector, IQOptionBrokerConnector) else ""
+        balance_id = connector.practice_balance_id if isinstance(connector, IQOptionBrokerConnector) else None
+        currency = connector.currency if isinstance(connector, IQOptionBrokerConnector) else "USD"
         authenticated = bool(getattr(application.state, "practice_authenticated", False) and connected)
         return PracticeSessionResponse(
             authenticated=authenticated,
@@ -1162,12 +1221,14 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             account_type="PRACTICE",
             connector_name=connector.name,
             balance=balance,
+            balance_id=balance_id,
+            currency=currency,
             latency_ms=latency_ms,
             market_price=market_price,
             simulation_locked=True,
             session_id=session_id,
             status_detail=(
-                f"Practice connected ({connector.name}, balance ${balance:,.2f})."
+                f"Practice connected ({connector.name}, {currency} {balance:,.2f})."
                 if authenticated
                 else "No active IQ Option Practice login; default simulation connector active."
             ),

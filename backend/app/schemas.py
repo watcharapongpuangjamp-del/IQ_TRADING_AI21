@@ -706,8 +706,10 @@ class IQAirResponse(BaseModel):
 
 class PracticeLoginRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=150)
-    password: str = Field(..., min_length=1, max_length=200)
+    password: str = Field(default="", max_length=200)
     account_type: str = Field(default="PRACTICE", pattern="^(PRACTICE)$")
+    otp_code: Optional[str] = Field(default=None, max_length=16)
+    two_factor_token: Optional[str] = Field(default=None, max_length=512)
     reset_balance: Optional[float] = Field(default=None, ge=100.0, le=1_000_000.0)
 
 
@@ -718,6 +720,11 @@ class PracticeSessionResponse(BaseModel):
     account_type: str = "PRACTICE"
     connector_name: str
     balance: float = 0.0
+    balance_id: Optional[int] = None
+    currency: str = "USD"
+    requires_2fa: bool = False
+    two_factor_token: str = ""
+    two_factor_method: str = ""
     latency_ms: float = 0.0
     market_price: float = 0.0
     simulation_locked: bool = True

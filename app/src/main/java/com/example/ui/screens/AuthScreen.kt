@@ -78,7 +78,8 @@ fun AuthScreen(
         backendBaseUrl: String,
         backendWsUrl: String,
         backendToken: String?,
-        rememberSession: Boolean
+        rememberSession: Boolean,
+        otpCode: String
     ) -> Unit,
     onQuickEnterPracticeDemo: () -> Unit,
     modifier: Modifier = Modifier
@@ -93,6 +94,8 @@ fun AuthScreen(
     }
     var passwordInput by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+    var otpInput by remember { mutableStateOf("") }
+    var showOptionalOtp by remember { mutableStateOf(false) }
     var displayNameInput by remember(practiceSession.displayName) {
         mutableStateOf(
             practiceSession.displayName.takeIf { it != "Practice Trader" }.orEmpty()
@@ -232,40 +235,18 @@ fun AuthScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
-                            selected = connectionMode == PracticeConnectionMode.STANDALONE_ON_DEVICE,
+                            selected = connectionMode == PracticeConnectionMode.IQ_OPTION_DIRECT,
                             onClick = {
-                                connectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE
+                                connectionMode = PracticeConnectionMode.IQ_OPTION_DIRECT
                                 onClearAuthError()
                             },
                             label = {
                                 Text(
-                                    text = "Standalone On-Device",
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = tradingColors.cyanContainer,
-                                selectedLabelColor = tradingColors.cyan
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("auth_mode_standalone")
-                        )
-                        FilterChip(
-                            selected = connectionMode == PracticeConnectionMode.HYBRID_BACKEND,
-                            onClick = {
-                                connectionMode = PracticeConnectionMode.HYBRID_BACKEND
-                                onClearAuthError()
-                            },
-                            label = {
-                                Text(
-                                    text = "Hybrid FastAPI",
-                                    style = MaterialTheme.typography.labelMedium
+                                    text = "IQ Option จริง (บัญชี Practice ตรงจากมือถือ)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
@@ -273,18 +254,64 @@ fun AuthScreen(
                                 selectedLabelColor = tradingColors.bullish
                             ),
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("auth_mode_hybrid")
+                                .fillMaxWidth()
+                                .testTag("auth_mode_iq_direct")
                         )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = connectionMode == PracticeConnectionMode.STANDALONE_ON_DEVICE,
+                                onClick = {
+                                    connectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE
+                                    onClearAuthError()
+                                },
+                                label = {
+                                    Text(
+                                        text = "Standalone Sim",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = tradingColors.cyanContainer,
+                                    selectedLabelColor = tradingColors.cyan
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("auth_mode_standalone")
+                            )
+                            FilterChip(
+                                selected = connectionMode == PracticeConnectionMode.HYBRID_BACKEND,
+                                onClick = {
+                                    connectionMode = PracticeConnectionMode.HYBRID_BACKEND
+                                    onClearAuthError()
+                                },
+                                label = {
+                                    Text(
+                                        text = "Hybrid FastAPI",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = tradingColors.bullishContainer,
+                                    selectedLabelColor = tradingColors.bullish
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("auth_mode_hybrid")
+                            )
+                        }
                     }
 
                     Text(
                         text = connectionMode.subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (connectionMode == PracticeConnectionMode.HYBRID_BACKEND) {
-                            tradingColors.bullish
-                        } else {
+                        color = if (connectionMode == PracticeConnectionMode.STANDALONE_ON_DEVICE) {
                             tradingColors.cyan
+                        } else {
+                            tradingColors.bullish
                         }
                     )
 
@@ -335,6 +362,51 @@ fun AuthScreen(
                             .fillMaxWidth()
                             .testTag("auth_password_input")
                     )
+
+                    AnimatedVisibility(
+                        visible = connectionMode != PracticeConnectionMode.STANDALONE_ON_DEVICE
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val needOtp = practiceSession.requiresTwoFactor || showOptionalOtp
+                            if (!practiceSession.requiresTwoFactor) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showOptionalOtp = !showOptionalOtp },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = showOptionalOtp,
+                                        onCheckedChange = { showOptionalOtp = it },
+                                        modifier = Modifier.testTag("auth_toggle_otp_checkbox")
+                                    )
+                                    Text(
+                                        text = "บัญชีเปิดใช้ 2FA / OTP (กรอกรหัสยืนยัน)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            AnimatedVisibility(visible = needOtp) {
+                                OutlinedTextField(
+                                    value = otpInput,
+                                    onValueChange = {
+                                        otpInput = it
+                                        if (authError != null) onClearAuthError()
+                                    },
+                                    label = {
+                                        val methodTag = practiceSession.twoFactorMethod.ifBlank { "SMS / App" }.uppercase()
+                                        Text("รหัสยืนยัน 2FA / OTP ($methodTag)")
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("auth_otp_input")
+                                )
+                            }
+                        }
+                    }
 
                     OutlinedTextField(
                         value = displayNameInput,
@@ -463,7 +535,8 @@ fun AuthScreen(
                                 backendUrlInput,
                                 backendWsUrlInput,
                                 backendTokenInput.takeIf { it.isNotBlank() },
-                                rememberSession
+                                rememberSession,
+                                otpInput
                             )
                         },
                         enabled = !isAuthBusy,
@@ -486,12 +559,14 @@ fun AuthScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("กำลังเชื่อมต่อ Practice Account...", fontWeight = FontWeight.Bold)
                         } else {
+                            val btnLabel = when {
+                                practiceSession.requiresTwoFactor -> "ยืนยันรหัส 2FA และเข้าสู่ Practice"
+                                connectionMode == PracticeConnectionMode.IQ_OPTION_DIRECT -> "เชื่อมต่อ IQ Option Practice จริง"
+                                connectionMode == PracticeConnectionMode.HYBRID_BACKEND -> "เชื่อมต่อ Hybrid Practice Account"
+                                else -> "เข้าสู่ Standalone Practice Account"
+                            }
                             Text(
-                                text = if (connectionMode == PracticeConnectionMode.HYBRID_BACKEND) {
-                                    "เชื่อมต่อ Hybrid Practice Account"
-                                } else {
-                                    "เข้าสู่ Standalone Practice Account"
-                                },
+                                text = btnLabel,
                                 fontWeight = FontWeight.Bold
                             )
                         }

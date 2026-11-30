@@ -4,6 +4,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.remote.BackendConnectorClient
+import com.example.data.remote.IqOptionAuthOutcome
+import com.example.data.remote.IqOptionDirectClient
+import com.example.data.remote.IqOptionSettlement
 import com.example.data.remote.MarketIntelligenceResponseDto
 import com.example.data.remote.OrderSubmitRequestDto
 import com.example.data.remote.ReplayEvaluationResponseDto
@@ -80,6 +83,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 sealed interface LocalUiState<out T> {
     data object Loading : LocalUiState<Nothing>
@@ -126,10 +130,22 @@ class TradingViewModel(
     private val notificationHelper: TradingNotificationHelper,
     private val currentUserId: String = "local_trader",
     private val userDisplayName: String = "Local Trader",
-    private val userEmail: String? = null
+    private val userEmail: String? = null,
+    private val iqOptionClient: IqOptionDirectClient = IqOptionDirectClient()
 ) : ViewModel() {
 
+    private data class PendingIqTradeMeta(
+        val localTradeId: String,
+        val brokerOrderId: String,
+        val instrument: String,
+        val direction: TradeDirection,
+        val amount: Double,
+        val entryPrice: Double,
+        val expiresAtSec: Long
+    )
+
     private val simEngine = MarketSimulationEngine()
+    private val pendingIqTrades = ConcurrentHashMap<String, PendingIqTradeMeta>()
     private val _terminalState = MutableStateFlow(TerminalUiState())
     val terminalState: StateFlow<TerminalUiState> = _terminalState.asStateFlow()
 
@@ -284,21 +300,97 @@ class TradingViewModel(
                 .onFailure { _snackbarMessage.value = "เตรียมฐานข้อมูล SQLite เริ่มต้นไม่สำเร็จ: ${it.localizedMessage}" }
 
             val savedSession = runCatching { credentialVault.practiceSessionFlow.first() }.getOrNull()
-            if (savedSession != null && savedSession.isAuthenticated && savedSession.rememberSession &&
-                savedSession.connectionMode == PracticeConnectionMode.HYBRID_BACKEND
-            ) {
-                val baseUrl = credentialVault.settingsFlow.first().backendBaseUrl
-                val token = credentialVault.getBackendToken()
-                if (backendClient.isValidHttpUrl(baseUrl)) {
-                    backendClient.fetchPracticeStatus(
-                        baseUrl = baseUrl,
-                        bearerToken = token,
-                        rawEmail = savedSession.email,
-                        displayName = savedSession.displayName,
-                        rememberSession = true
-                    ).onSuccess { refreshed ->
-                        _livePracticeSession.value = refreshed.copy(isAuthenticated = true, hasSavedCredentials = true)
+            if (savedSession != null && savedSession.isAuthenticated && savedSession.rememberSession) {
+                when (savedSession.connectionMode) {
+                    PracticeConnectionMode.HYBRID_BACKEND -> {
+                        val baseUrl = credentialVault.settingsFlow.first().backendBaseUrl
+                        val token = credentialVault.getBackendToken()
+                        if (backendClient.isValidHttpUrl(baseUrl)) {
+                            backendClient.fetchPracticeStatus(
+                                baseUrl = baseUrl,
+                                bearerToken = token,
+                                rawEmail = savedSession.email,
+                                displayName = savedSession.displayName,
+                                rememberSession = true
+                            ).onSuccess { refreshed ->
+                                _livePracticeSession.value = refreshed.copy(
+                                    isAuthenticated = true,
+                                    hasSavedCredentials = true
+                                )
+                                if (refreshed.connected) {
+                                    localRepository.updateUserBalanceAndMode(
+                                        userId = currentUserId,
+                                        newBalance = refreshed.practiceBalance,
+                                        mode = ExecutionMode.SIMULATION,
+                                        markSavedTimestamp = false
+                                    )
+                                }
+                            }
+                        }
                     }
+                    PracticeConnectionMode.IQ_OPTION_DIRECT -> {
+                        val savedSsid = credentialVault.getIqOptionSsid()
+                        val savedPass = credentialVault.getPracticePassword()
+                        if (!savedSsid.isNullOrBlank() || (!savedPass.isNullOrBlank() && savedSession.email.isNotBlank())) {
+                            when (val outcome = iqOptionClient.reconnectWithSavedCredentials(savedSsid, savedSession.email, savedPass)) {
+                                is IqOptionAuthOutcome.Success -> {
+                                    val statusMsg = "เชื่อมต่อ IQ Option Practice จริงแล้ว (Balance ID #${outcome.balanceInfo.balanceId})"
+                                    credentialVault.savePracticeSession(
+                                        authenticated = true,
+                                        email = savedSession.email,
+                                        password = savedPass,
+                                        displayName = savedSession.displayName,
+                                        connectionMode = PracticeConnectionMode.IQ_OPTION_DIRECT,
+                                        rememberSession = true,
+                                        connectorName = "IQ Option Practice (Real)",
+                                        sessionId = outcome.sessionId,
+                                        balance = outcome.balanceInfo.amount,
+                                        statusDetail = statusMsg,
+                                        balanceId = outcome.balanceInfo.balanceId,
+                                        currency = outcome.balanceInfo.currency,
+                                        iqSsid = outcome.ssid
+                                    )
+                                    localRepository.updateUserBalanceAndMode(
+                                        userId = currentUserId,
+                                        newBalance = outcome.balanceInfo.amount,
+                                        mode = ExecutionMode.SIMULATION,
+                                        markSavedTimestamp = true
+                                    )
+                                    _livePracticeSession.value = savedSession.copy(
+                                        isAuthenticated = true,
+                                        connected = true,
+                                        connectorName = "IQ Option Practice (Real)",
+                                        practiceBalance = outcome.balanceInfo.amount,
+                                        practiceBalanceId = outcome.balanceInfo.balanceId,
+                                        currency = outcome.balanceInfo.currency,
+                                        latencyMs = outcome.latencyMs,
+                                        sessionId = outcome.sessionId,
+                                        statusDetail = statusMsg,
+                                        isRealBrokerSession = true
+                                    )
+                                    startMarketStream()
+                                }
+                                is IqOptionAuthOutcome.RequiresTwoFactor -> {
+                                    _livePracticeSession.value = savedSession.copy(
+                                        isAuthenticated = false,
+                                        connected = false,
+                                        requiresTwoFactor = true,
+                                        twoFactorToken = outcome.twoFactorToken,
+                                        twoFactorMethod = outcome.method,
+                                        statusDetail = outcome.detail
+                                    )
+                                }
+                                is IqOptionAuthOutcome.Error -> {
+                                    _livePracticeSession.value = savedSession.copy(
+                                        connected = false,
+                                        statusDetail = outcome.message,
+                                        isRealBrokerSession = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    PracticeConnectionMode.STANDALONE_ON_DEVICE -> Unit
                 }
             }
         }
@@ -346,6 +438,76 @@ class TradingViewModel(
             val tf = _terminalState.value.selectedTimeframe
             val settings = integrationSettings.value
             val token = credentialVault.getBackendToken()
+            val currentSession = practiceSession.value
+
+            if (currentSession.connectionMode == PracticeConnectionMode.IQ_OPTION_DIRECT &&
+                currentSession.isAuthenticated &&
+                iqOptionClient.isConnected
+            ) {
+                val iqCandlesRes = iqOptionClient.fetchCandles(instrument, tf.defaultExpirySec, 120)
+                if (iqCandlesRes.isSuccess) {
+                    val iqCandles = iqCandlesRes.getOrThrow()
+                    if (iqCandles.size >= 20) {
+                        localRepository.cacheCandles(instrument, tf.code, iqCandles)
+                        applyAnalysis(iqCandles, StreamTransportMode.IQ_OPTION_WS, null)
+                        _livePracticeSession.update {
+                            it?.copy(
+                                connected = true,
+                                marketPrice = iqCandles.last().close,
+                                isRealBrokerSession = true
+                            )
+                        }
+                        _terminalState.update {
+                            it.copy(
+                                wsState = WebSocketConnectionState(
+                                    marketConnected = true,
+                                    signalConnected = false,
+                                    systemConnected = false,
+                                    reconnectAttempt = 0,
+                                    isFallbackPolling = false,
+                                    lastError = null
+                                )
+                            )
+                        }
+                        iqOptionClient.subscribeLiveCandles(
+                            instrument = instrument,
+                            timeframeSec = tf.defaultExpirySec,
+                            onCandle = { incoming ->
+                                if (_terminalState.value.replayState?.active == true) return@subscribeLiveCandles
+                                val updated = mergeCandleTick(_terminalState.value.candles, incoming)
+                                viewModelScope.launch {
+                                    applyAnalysis(updated, StreamTransportMode.IQ_OPTION_WS, null)
+                                    _livePracticeSession.update { s -> s?.copy(marketPrice = incoming.close) }
+                                    maybeRunAutoTradeCycle()
+                                }
+                            },
+                            onDisconnected = { reason ->
+                                _terminalState.update {
+                                    it.copy(
+                                        wsState = it.wsState.copy(
+                                            marketConnected = false,
+                                            lastError = reason
+                                        )
+                                    )
+                                }
+                                _livePracticeSession.update { s ->
+                                    s?.copy(
+                                        connected = false,
+                                        statusDetail = "IQ Option WS ขาดการเชื่อมต่อ: $reason"
+                                    )
+                                }
+                            }
+                        )
+                        return@launch
+                    }
+                } else {
+                    val err = iqCandlesRes.exceptionOrNull()?.localizedMessage ?: "ไม่สามารถดึงกราฟจาก IQ Option ได้"
+                    _terminalState.update {
+                        it.copy(wsState = it.wsState.copy(marketConnected = false, lastError = err))
+                    }
+                    _snackbarMessage.value = "ดึงกราฟ IQ Option ไม่สำเร็จ: $err"
+                }
+            }
 
             var candles = simEngine.generateInitialCandles(instrument, tf.defaultExpirySec, 120)
             var transport = StreamTransportMode.LOCAL_SIMULATION
@@ -898,9 +1060,108 @@ class TradingViewModel(
             val entryPrice = candles.last().close
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.ORDER_SUBMISSION) }
+            val sessionNow = practiceSession.value
+            val isReplayActive = _terminalState.value.replayState?.active == true
+
+            if (sessionNow.connectionMode == PracticeConnectionMode.IQ_OPTION_DIRECT && !isReplayActive) {
+                if (mode != ExecutionMode.SIMULATION) {
+                    finishPipeline(ExecutionStage.IDLE, "บัญชี Practice ล็อกไว้เฉพาะโหมด SIMULATION เท่านั้น")
+                    return
+                }
+                if (!iqOptionClient.isConnected || iqOptionClient.practiceBalanceId == null) {
+                    finishPipeline(ExecutionStage.IDLE, "กรุณาเชื่อมต่อบัญชี IQ Option Practice ก่อนส่งคำสั่ง")
+                    return
+                }
+
+                val orderRes = iqOptionClient.placePracticeOption(
+                    instrument = strategy.instrument,
+                    direction = directionToUse.name,
+                    amount = strategy.tradeAmount,
+                    expirySeconds = strategy.expirySeconds,
+                    fallbackEntryPrice = entryPrice
+                )
+                if (orderRes.isFailure) {
+                    val safeErr = SecretRedactor.redact(orderRes.exceptionOrNull()?.localizedMessage)
+                        .ifBlank { "ส่งคำสั่งไม่สำเร็จ" }
+                    finishPipeline(ExecutionStage.IDLE, "ส่งคำสั่ง IQ Option Practice ไม่สำเร็จ: $safeErr")
+                    return
+                }
+                val ack = orderRes.getOrThrow()
+                if (!ack.accepted) {
+                    finishPipeline(
+                        ExecutionStage.IDLE,
+                        "IQ Option ปฏิเสธคำสั่ง Practice: ${ack.rejectedReason ?: "Rejected"}"
+                    )
+                    return
+                }
+
+                val updatedPracticeBal = iqOptionClient.currentPracticeBalance
+                localRepository.updateUserBalanceAndMode(
+                    userId = currentUserId,
+                    newBalance = updatedPracticeBal,
+                    mode = ExecutionMode.SIMULATION,
+                    markSavedTimestamp = true
+                )
+                _livePracticeSession.update { it?.copy(practiceBalance = updatedPracticeBal) }
+
+                val iqTradeId = "iq_${ack.brokerOrderId}"
+                val pendingIqTrade = TradeRecord(
+                    id = iqTradeId,
+                    userId = currentUserId,
+                    instrument = strategy.instrument,
+                    timeframe = _terminalState.value.selectedTimeframe.code,
+                    direction = directionToUse.name,
+                    mode = ExecutionMode.SIMULATION.name,
+                    amount = strategy.tradeAmount,
+                    payoutRate = spec.payoutRate,
+                    entryPrice = ack.entryPrice,
+                    exitPrice = 0.0,
+                    status = TradeStatus.OPEN.name,
+                    pnl = 0.0,
+                    strategyName = strategy.name,
+                    marketRegime = snapshot.regime.name,
+                    confidenceScore = currentSignal.confidenceScore,
+                    calibratedProbability = currentSignal.calibratedProbability,
+                    explanation = "${currentSignal.explanation} [IQ Practice #${ack.brokerOrderId} | Model: $modelTag]"
+                )
+                localRepository.createTrade(pendingIqTrade)
+
+                val meta = PendingIqTradeMeta(
+                    localTradeId = iqTradeId,
+                    brokerOrderId = ack.brokerOrderId,
+                    instrument = strategy.instrument,
+                    direction = directionToUse,
+                    amount = strategy.tradeAmount,
+                    entryPrice = ack.entryPrice,
+                    expiresAtSec = ack.expiresAtSec
+                )
+                pendingIqTrades[iqTradeId] = meta
+                _terminalState.update {
+                    it.copy(
+                        unresolvedOrdersCount = pendingIqTrades.size,
+                        lastOrderCorrelationId = ack.brokerOrderId,
+                        lastOrderLifecycleState = OrderLifecycleState.PENDING
+                    )
+                }
+                dispatchAlerts(
+                    isSignal = true,
+                    title = "IQ OPTION PRACTICE • ${directionToUse.name}",
+                    lines = listOf(
+                        "${strategy.instrument} #$${ack.brokerOrderId} • $${format2(strategy.tradeAmount)}",
+                        "เข้า ${formatPrice(ack.entryPrice)} • ยอดคงเหลือ $${format2(updatedPracticeBal)}"
+                    )
+                )
+                finishPipeline(
+                    ExecutionStage.RESULT_VERIFICATION,
+                    "เปิดออเดอร์ IQ Option Practice #${ack.brokerOrderId} แล้ว — รอผลหมดอายุ"
+                )
+                viewModelScope.launch { watchIqOptionSettlement(meta) }
+                return
+            }
+
             val settings = integrationSettings.value
             val useBackendExecution = _backendHealth.value.connected &&
-                _terminalState.value.replayState?.active != true &&
+                !isReplayActive &&
                 backendClient.isValidHttpUrl(settings.backendBaseUrl)
 
             if (useBackendExecution) {
@@ -1235,6 +1496,34 @@ class TradingViewModel(
 
     fun reconcileBackendOrders(orderId: String? = null) {
         viewModelScope.launch {
+            if (practiceSession.value.connectionMode == PracticeConnectionMode.IQ_OPTION_DIRECT &&
+                pendingIqTrades.isNotEmpty()
+            ) {
+                _terminalState.update { it.copy(isReconciling = true) }
+                var settledCount = 0
+                val targets = pendingIqTrades.values.toList()
+                for (meta in targets) {
+                    if (orderId != null && meta.localTradeId != orderId && meta.brokerOrderId != orderId) continue
+                    val res = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
+                    if (res != null) {
+                        settleIqOptionTrade(meta, res)
+                        settledCount++
+                    }
+                }
+                _terminalState.update {
+                    it.copy(
+                        isReconciling = false,
+                        unresolvedOrdersCount = pendingIqTrades.size
+                    )
+                }
+                _snackbarMessage.value = if (settledCount > 0) {
+                    "ตรวจสอบและปิดบัญชี IQ Option Practice แล้ว $settledCount รายการ"
+                } else {
+                    "ออเดอร์ IQ Option Practice ยังไม่หมดอายุ (รอผล ${pendingIqTrades.size} รายการ)"
+                }
+                return@launch
+            }
+
             val baseUrl = integrationSettings.value.backendBaseUrl
             if (!backendClient.isValidHttpUrl(baseUrl)) {
                 _snackbarMessage.value = "กรุณาเชื่อมต่อ FastAPI Backend ก่อนทำ Reconciliation"
@@ -1254,6 +1543,74 @@ class TradingViewModel(
                 }
             _terminalState.update { it.copy(isReconciling = false) }
         }
+    }
+
+    private suspend fun watchIqOptionSettlement(meta: PendingIqTradeMeta) {
+        val waitMs = (meta.expiresAtSec * 1000L - System.currentTimeMillis()).coerceAtLeast(1500L)
+        var remaining = waitMs
+        while (remaining > 0L && pendingIqTrades.containsKey(meta.localTradeId)) {
+            val step = minOf(remaining, 2500L)
+            delay(step)
+            remaining -= step
+            val early = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
+            if (early != null) {
+                settleIqOptionTrade(meta, early)
+                return
+            }
+        }
+
+        // Poll up to 24s post-expiry for IQ Option settlement push or query
+        repeat(12) {
+            if (!pendingIqTrades.containsKey(meta.localTradeId)) return
+            delay(2000L)
+            val res = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
+            if (res != null) {
+                settleIqOptionTrade(meta, res)
+                return
+            }
+        }
+    }
+
+    private suspend fun settleIqOptionTrade(meta: PendingIqTradeMeta, settlement: IqOptionSettlement) {
+        if (pendingIqTrades.remove(meta.localTradeId) == null) return
+        val finalStatus = if (settlement.won) TradeStatus.WON else TradeStatus.LOST
+        localRepository.settleTrade(meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl)
+
+        val refreshedBal = iqOptionClient.refreshPracticeBalance().getOrNull()?.amount
+            ?: (currentBalance() + settlement.pnl).coerceAtLeast(0.0)
+        updateProfileAndDailySummary(pnl = settlement.pnl, won = settlement.won, overrideBalance = refreshedBal)
+
+        _livePracticeSession.update {
+            it?.copy(
+                practiceBalance = refreshedBal,
+                statusDetail = "IQ Option Practice อัปเดตยอดคงเหลือ $${format2(refreshedBal)}"
+            )
+        }
+        if (!settlement.won) {
+            _terminalState.update { it.copy(lastLossTimestampMillis = System.currentTimeMillis()) }
+        }
+        _terminalState.update {
+            it.copy(
+                unresolvedOrdersCount = pendingIqTrades.size,
+                lastOrderLifecycleState = OrderLifecycleState.SETTLED,
+                executionStage = ExecutionStage.IDLE,
+                lastOrderFeedback = if (settlement.won) {
+                    "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} ชนะ +$${format2(settlement.pnl)}"
+                } else {
+                    "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} ขาดทุน -$${format2(meta.amount)}"
+                }
+            )
+        }
+        _snackbarMessage.value = _terminalState.value.lastOrderFeedback
+        val badge = if (settlement.won) "WON (+$${format2(settlement.pnl)})" else "LOST (-$${format2(meta.amount)})"
+        dispatchAlerts(
+            isTradeResult = true,
+            title = "IQ OPTION SETTLED • $badge",
+            lines = listOf(
+                "${meta.instrument} ${meta.direction.name} #${meta.brokerOrderId}: ${formatPrice(settlement.entryPrice)} -> ${formatPrice(settlement.exitPrice)}",
+                "Practice Balance: $${format2(refreshedBal)}"
+            )
+        )
     }
 
     fun loadOrderLifecycleEvents(orderId: String) {
@@ -1722,7 +2079,8 @@ class TradingViewModel(
         backendBaseUrl: String,
         backendWsUrl: String,
         backendToken: String?,
-        rememberSession: Boolean
+        rememberSession: Boolean,
+        otpCode: String = ""
     ) {
         viewModelScope.launch {
             _authError.value = null
@@ -1730,12 +2088,16 @@ class TradingViewModel(
             val cleanName = displayName.trim().ifBlank {
                 cleanEmail.substringBefore("@").ifBlank { "Practice Trader" }
             }
+            val cleanOtp = otpCode.trim()
+            val pendingTfToken = _livePracticeSession.value?.twoFactorToken.orEmpty()
+            val isCompleting2fa = pendingTfToken.isNotBlank() && cleanOtp.isNotBlank()
+
             val atIndex = cleanEmail.indexOf('@')
             if (atIndex <= 0 || cleanEmail.indexOf('.', atIndex) <= atIndex + 1) {
                 _authError.value = "กรุณากรอกอีเมลบัญชี Practice ที่ถูกต้อง (เช่น trader@example.com)"
                 return@launch
             }
-            if (password.length < 4) {
+            if (password.length < 4 && !isCompleting2fa) {
                 _authError.value = "กรุณากรอกรหัสผ่านอย่างน้อย 4 ตัวอักษร (เข้ารหัสด้วย Android Keystore AES-256)"
                 return@launch
             }
@@ -1751,116 +2113,226 @@ class TradingViewModel(
                 )
                 localRepository.updateDisplayName(currentUserId, cleanName)
 
-                if (connectionMode == PracticeConnectionMode.HYBRID_BACKEND) {
-                    val trimmedBaseUrl = backendBaseUrl.trim()
-                    if (!backendClient.isValidHttpUrl(trimmedBaseUrl)) {
-                        _authError.value = "กรุณาระบุ FastAPI Backend URL (http:// หรือ https://) สำหรับโหมด Hybrid"
-                        _isAuthBusy.value = false
-                        return@launch
-                    }
-                    val effectiveToken = backendToken?.takeIf { it.isNotBlank() }
-                        ?: credentialVault.getBackendToken()
-                    val willSendSecret = !effectiveToken.isNullOrBlank() || password.isNotBlank()
-                    if (!backendClient.isSafeTokenTransport(trimmedBaseUrl, willSendSecret)) {
-                        _authError.value = "คำเตือนความปลอดภัย: ต้องใช้ https:// เมื่อส่งรหัสผ่านหรือ Token ไปยังโฮสต์ภายนอก"
-                        _isAuthBusy.value = false
-                        return@launch
-                    }
-
-                    val existingCfg = integrationSettings.value
-                    credentialVault.saveIntegrationSettings(
-                        backendBaseUrl = trimmedBaseUrl,
-                        backendWsUrl = backendWsUrl.trim(),
-                        telegramChatId = existingCfg.telegramChatId,
-                        notifyOnSignal = existingCfg.notifyOnSignal,
-                        notifyOnTradeResult = existingCfg.notifyOnTradeResult,
-                        notifyOnRiskStop = existingCfg.notifyOnRiskStop,
-                        notifyDailySummary = existingCfg.notifyDailySummary,
-                        newBackendToken = backendToken?.takeIf { it.isNotBlank() },
-                        newTelegramBotToken = null,
-                        enableLocalNotifications = existingCfg.enableLocalNotifications
-                    )
-
-                    val loginRes = backendClient.loginPracticeAccount(
-                        baseUrl = trimmedBaseUrl,
-                        bearerToken = effectiveToken,
-                        email = cleanEmail,
-                        password = password,
-                        displayName = cleanName,
-                        rememberSession = rememberSession
-                    )
-                    if (loginRes.isSuccess) {
-                        val session = loginRes.getOrThrow().copy(
-                            isAuthenticated = true,
-                            hasSavedCredentials = rememberSession
+                when (connectionMode) {
+                    PracticeConnectionMode.IQ_OPTION_DIRECT -> {
+                        val outcome = iqOptionClient.signInAndConnect(
+                            email = cleanEmail,
+                            password = password,
+                            otpCode = cleanOtp,
+                            twoFactorToken = pendingTfToken
                         )
+                        when (outcome) {
+                            is IqOptionAuthOutcome.RequiresTwoFactor -> {
+                                _livePracticeSession.value = PracticeSessionState(
+                                    isAuthenticated = false,
+                                    email = cleanEmail,
+                                    emailMasked = SecureCredentialVault.maskEmail(cleanEmail),
+                                    displayName = cleanName,
+                                    accountType = "PRACTICE",
+                                    connectionMode = PracticeConnectionMode.IQ_OPTION_DIRECT,
+                                    connected = false,
+                                    connectorName = "IQ Option Practice (Real)",
+                                    rememberSession = rememberSession,
+                                    statusDetail = outcome.detail,
+                                    requiresTwoFactor = true,
+                                    twoFactorToken = outcome.twoFactorToken,
+                                    twoFactorMethod = outcome.method
+                                )
+                                _authError.value = outcome.detail
+                                _snackbarMessage.value = outcome.detail
+                            }
+                            is IqOptionAuthOutcome.Error -> {
+                                _livePracticeSession.update {
+                                    (it ?: PracticeSessionState()).copy(
+                                        isAuthenticated = false,
+                                        connected = false,
+                                        connectionMode = PracticeConnectionMode.IQ_OPTION_DIRECT,
+                                        statusDetail = outcome.message
+                                    )
+                                }
+                                _authError.value = outcome.message
+                                _snackbarMessage.value = outcome.message
+                            }
+                            is IqOptionAuthOutcome.Success -> {
+                                val bal = outcome.balanceInfo
+                                val statusMsg = "เชื่อมต่อ IQ Option Practice จริงแล้ว (Balance #${bal.balanceId} • ${bal.currency})"
+                                credentialVault.savePracticeSession(
+                                    authenticated = true,
+                                    email = cleanEmail,
+                                    password = password.takeIf { it.isNotBlank() },
+                                    displayName = cleanName,
+                                    connectionMode = PracticeConnectionMode.IQ_OPTION_DIRECT,
+                                    rememberSession = rememberSession,
+                                    connectorName = "IQ Option Practice (Real)",
+                                    sessionId = outcome.sessionId,
+                                    balance = bal.amount,
+                                    statusDetail = statusMsg,
+                                    balanceId = bal.balanceId,
+                                    currency = bal.currency,
+                                    iqSsid = outcome.ssid
+                                )
+                                localRepository.updateUserBalanceAndMode(
+                                    userId = currentUserId,
+                                    newBalance = bal.amount,
+                                    mode = ExecutionMode.SIMULATION,
+                                    markSavedTimestamp = true
+                                )
+                                _livePracticeSession.value = PracticeSessionState(
+                                    isAuthenticated = true,
+                                    email = cleanEmail,
+                                    emailMasked = outcome.emailMasked,
+                                    displayName = cleanName,
+                                    accountType = "PRACTICE",
+                                    connectionMode = PracticeConnectionMode.IQ_OPTION_DIRECT,
+                                    connected = true,
+                                    connectorName = "IQ Option Practice (Real)",
+                                    practiceBalance = bal.amount,
+                                    practiceBalanceId = bal.balanceId,
+                                    currency = bal.currency,
+                                    marketPrice = _terminalState.value.candles.lastOrNull()?.close ?: 0.0,
+                                    latencyMs = outcome.latencyMs,
+                                    rememberSession = rememberSession,
+                                    statusDetail = statusMsg,
+                                    sessionId = outcome.sessionId,
+                                    hasSavedCredentials = rememberSession,
+                                    requiresTwoFactor = false,
+                                    twoFactorToken = "",
+                                    twoFactorMethod = "",
+                                    isRealBrokerSession = true
+                                )
+                                startMarketStream()
+                                _snackbarMessage.value = "เชื่อมต่อ IQ Option Practice สำเร็จ! ยอดคงเหลือ ${bal.currency} ${format2(bal.amount)}"
+                            }
+                        }
+                    }
+
+                    PracticeConnectionMode.HYBRID_BACKEND -> {
+                        val trimmedBaseUrl = backendBaseUrl.trim()
+                        if (!backendClient.isValidHttpUrl(trimmedBaseUrl)) {
+                            _authError.value = "กรุณาระบุ FastAPI Backend URL (http:// หรือ https://) สำหรับโหมด Hybrid"
+                            _isAuthBusy.value = false
+                            return@launch
+                        }
+                        val effectiveToken = backendToken?.takeIf { it.isNotBlank() }
+                            ?: credentialVault.getBackendToken()
+                        val willSendSecret = !effectiveToken.isNullOrBlank() || password.isNotBlank()
+                        if (!backendClient.isSafeTokenTransport(trimmedBaseUrl, willSendSecret)) {
+                            _authError.value = "คำเตือนความปลอดภัย: ต้องใช้ https:// เมื่อส่งรหัสผ่านหรือ Token ไปยังโฮสต์ภายนอก"
+                            _isAuthBusy.value = false
+                            return@launch
+                        }
+
+                        val existingCfg = integrationSettings.value
+                        credentialVault.saveIntegrationSettings(
+                            backendBaseUrl = trimmedBaseUrl,
+                            backendWsUrl = backendWsUrl.trim(),
+                            telegramChatId = existingCfg.telegramChatId,
+                            notifyOnSignal = existingCfg.notifyOnSignal,
+                            notifyOnTradeResult = existingCfg.notifyOnTradeResult,
+                            notifyOnRiskStop = existingCfg.notifyOnRiskStop,
+                            notifyDailySummary = existingCfg.notifyDailySummary,
+                            newBackendToken = backendToken?.takeIf { it.isNotBlank() },
+                            newTelegramBotToken = null,
+                            enableLocalNotifications = existingCfg.enableLocalNotifications
+                        )
+
+                        val loginRes = backendClient.loginPracticeAccount(
+                            baseUrl = trimmedBaseUrl,
+                            bearerToken = effectiveToken,
+                            email = cleanEmail,
+                            password = password,
+                            displayName = cleanName,
+                            rememberSession = rememberSession,
+                            otpCode = cleanOtp.takeIf { it.isNotBlank() },
+                            twoFactorToken = pendingTfToken.takeIf { it.isNotBlank() }
+                        )
+                        if (loginRes.isSuccess) {
+                            val session = loginRes.getOrThrow()
+                            if (session.requiresTwoFactor) {
+                                _livePracticeSession.value = session.copy(isAuthenticated = false, connected = false)
+                                _authError.value = session.statusDetail.ifBlank { "กรุณากรอกรหัส 2FA จาก IQ Option" }
+                                _snackbarMessage.value = _authError.value
+                            } else {
+                                val authedSession = session.copy(
+                                    isAuthenticated = true,
+                                    hasSavedCredentials = rememberSession
+                                )
+                                credentialVault.savePracticeSession(
+                                    authenticated = true,
+                                    email = cleanEmail,
+                                    password = password.takeIf { it.isNotBlank() },
+                                    displayName = cleanName,
+                                    connectionMode = PracticeConnectionMode.HYBRID_BACKEND,
+                                    rememberSession = rememberSession,
+                                    connectorName = authedSession.connectorName,
+                                    sessionId = authedSession.sessionId,
+                                    balance = authedSession.practiceBalance,
+                                    statusDetail = authedSession.statusDetail,
+                                    balanceId = authedSession.practiceBalanceId,
+                                    currency = authedSession.currency
+                                )
+                                localRepository.updateUserBalanceAndMode(
+                                    userId = currentUserId,
+                                    newBalance = authedSession.practiceBalance,
+                                    mode = ExecutionMode.SIMULATION,
+                                    markSavedTimestamp = true
+                                )
+                                _livePracticeSession.value = authedSession
+                                _backendHealth.value = backendClient.checkHealth(trimmedBaseUrl, effectiveToken)
+                                startMarketStream()
+                                _snackbarMessage.value = "เชื่อมต่อบัญชี Practice (${authedSession.connectorName}) สำเร็จ"
+                            }
+                        } else {
+                            val safeErr = SecretRedactor.redact(
+                                loginRes.exceptionOrNull()?.localizedMessage,
+                                effectiveToken,
+                                password,
+                                cleanOtp
+                            ).ifBlank { "ไม่สามารถเชื่อมต่อ FastAPI Practice Backend ได้" }
+                            _authError.value = safeErr
+                            _snackbarMessage.value = safeErr
+                        }
+                    }
+
+                    PracticeConnectionMode.STANDALONE_ON_DEVICE -> {
+                        iqOptionClient.disconnect()
+                        val localBalance = currentBalance()
+                        val latestPrice = _terminalState.value.candles.lastOrNull()?.close ?: 1.0845
+                        val sessionId = "sim-${UUID.randomUUID().toString().take(8)}"
+                        val statusMsg = "บัญชี Practice บนเครื่องพร้อมทดสอบ (Room SQLite + On-Device ML)"
                         credentialVault.savePracticeSession(
                             authenticated = true,
                             email = cleanEmail,
                             password = password,
                             displayName = cleanName,
-                            connectionMode = PracticeConnectionMode.HYBRID_BACKEND,
+                            connectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE,
                             rememberSession = rememberSession,
-                            connectorName = session.connectorName,
-                            sessionId = session.sessionId,
-                            balance = session.practiceBalance,
-                            statusDetail = session.statusDetail
+                            connectorName = "Local On-Device Practice",
+                            sessionId = sessionId,
+                            balance = localBalance,
+                            statusDetail = statusMsg
                         )
-                        localRepository.updateUserBalanceAndMode(
-                            userId = currentUserId,
-                            newBalance = session.practiceBalance,
-                            mode = ExecutionMode.SIMULATION,
-                            markSavedTimestamp = true
+                        _livePracticeSession.value = PracticeSessionState(
+                            isAuthenticated = true,
+                            email = cleanEmail,
+                            emailMasked = SecureCredentialVault.maskEmail(cleanEmail),
+                            displayName = cleanName,
+                            accountType = "PRACTICE",
+                            connectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE,
+                            connected = true,
+                            connectorName = "Local On-Device Practice",
+                            practiceBalance = localBalance,
+                            marketPrice = latestPrice,
+                            latencyMs = 1.2,
+                            rememberSession = rememberSession,
+                            statusDetail = statusMsg,
+                            sessionId = sessionId,
+                            hasSavedCredentials = rememberSession,
+                            isRealBrokerSession = false
                         )
-                        _livePracticeSession.value = session
-                        _backendHealth.value = backendClient.checkHealth(trimmedBaseUrl, effectiveToken)
                         startMarketStream()
-                        _snackbarMessage.value = "เชื่อมต่อบัญชี Practice (${session.connectorName}) สำเร็จ"
-                    } else {
-                        val safeErr = SecretRedactor.redact(
-                            loginRes.exceptionOrNull()?.localizedMessage,
-                            effectiveToken,
-                            password
-                        ).ifBlank { "ไม่สามารถเชื่อมต่อ FastAPI Practice Backend ได้" }
-                        _authError.value = safeErr
-                        _snackbarMessage.value = safeErr
+                        _snackbarMessage.value = "ลงชื่อเข้าใช้ Standalone Practice สำเร็จ (SIM Locked)"
                     }
-                } else {
-                    val localBalance = currentBalance()
-                    val latestPrice = _terminalState.value.candles.lastOrNull()?.close ?: 1.0845
-                    val sessionId = "sim-${UUID.randomUUID().toString().take(8)}"
-                    val statusMsg = "บัญชี Practice บนเครื่องพร้อมทดสอบ (Room SQLite + On-Device ML)"
-                    credentialVault.savePracticeSession(
-                        authenticated = true,
-                        email = cleanEmail,
-                        password = password,
-                        displayName = cleanName,
-                        connectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE,
-                        rememberSession = rememberSession,
-                        connectorName = "Local On-Device Practice",
-                        sessionId = sessionId,
-                        balance = localBalance,
-                        statusDetail = statusMsg
-                    )
-                    _livePracticeSession.value = PracticeSessionState(
-                        isAuthenticated = true,
-                        email = cleanEmail,
-                        emailMasked = SecureCredentialVault.maskEmail(cleanEmail),
-                        displayName = cleanName,
-                        accountType = "PRACTICE",
-                        connectionMode = PracticeConnectionMode.STANDALONE_ON_DEVICE,
-                        connected = true,
-                        connectorName = "Local On-Device Practice",
-                        practiceBalance = localBalance,
-                        marketPrice = latestPrice,
-                        latencyMs = 1.2,
-                        rememberSession = rememberSession,
-                        statusDetail = statusMsg,
-                        sessionId = sessionId,
-                        hasSavedCredentials = rememberSession
-                    )
-                    startMarketStream()
-                    _snackbarMessage.value = "ลงชื่อเข้าใช้ Standalone Practice สำเร็จ (SIM Locked)"
                 }
             } finally {
                 _isAuthBusy.value = false
@@ -1870,6 +2342,7 @@ class TradingViewModel(
 
     fun quickEnterStandalonePractice() {
         viewModelScope.launch {
+            iqOptionClient.disconnect()
             _authError.value = null
             _isAuthBusy.value = true
             try {
@@ -1914,10 +2387,69 @@ class TradingViewModel(
                     rememberSession = true,
                     statusDetail = statusMsg,
                     sessionId = sessionId,
-                    hasSavedCredentials = practiceSession.value.hasSavedCredentials
+                    hasSavedCredentials = practiceSession.value.hasSavedCredentials,
+                    isRealBrokerSession = false
                 )
                 startMarketStream()
                 _snackbarMessage.value = "เข้าสู่โหมดทดสอบ Practice บนเครื่องแล้ว (SIMULATION Locked)"
+            } finally {
+                _isAuthBusy.value = false
+            }
+        }
+    }
+
+    fun syncPracticeBalance() {
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            try {
+                val current = practiceSession.value
+                when (current.connectionMode) {
+                    PracticeConnectionMode.IQ_OPTION_DIRECT -> {
+                        if (!iqOptionClient.isConnected) {
+                            val savedSsid = credentialVault.getIqOptionSsid()
+                            val savedPass = credentialVault.getPracticePassword()
+                            val reconn = iqOptionClient.reconnectWithSavedCredentials(savedSsid, current.email, savedPass)
+                            if (reconn !is IqOptionAuthOutcome.Success) {
+                                val msg = when (reconn) {
+                                    is IqOptionAuthOutcome.Error -> reconn.message
+                                    is IqOptionAuthOutcome.RequiresTwoFactor -> reconn.detail
+                                    else -> "กรุณาลงชื่อเข้าใช้ IQ Option ใหม่"
+                                }
+                                _snackbarMessage.value = msg
+                                return@launch
+                            }
+                        }
+                        iqOptionClient.refreshPracticeBalance()
+                            .onSuccess { info ->
+                                localRepository.updateUserBalanceAndMode(
+                                    userId = currentUserId,
+                                    newBalance = info.amount,
+                                    mode = ExecutionMode.SIMULATION,
+                                    markSavedTimestamp = true
+                                )
+                                _livePracticeSession.update {
+                                    (it ?: current).copy(
+                                        connected = true,
+                                        practiceBalance = info.amount,
+                                        practiceBalanceId = info.balanceId,
+                                        currency = info.currency,
+                                        isRealBrokerSession = true,
+                                        statusDetail = "ซิงค์ยอด IQ Option Practice #${info.balanceId} แล้ว"
+                                    )
+                                }
+                                _snackbarMessage.value = "ซิงค์ยอด Practice จริงแล้ว: ${info.currency} ${format2(info.amount)}"
+                            }
+                            .onFailure { err ->
+                                _snackbarMessage.value = "ซิงค์ยอดไม่สำเร็จ: ${err.localizedMessage}"
+                            }
+                    }
+                    PracticeConnectionMode.HYBRID_BACKEND -> {
+                        testPracticeConnection()
+                    }
+                    PracticeConnectionMode.STANDALONE_ON_DEVICE -> {
+                        _snackbarMessage.value = "Standalone Sim ใช้ยอดบนเครื่อง: $${format2(currentBalance())}"
+                    }
+                }
             } finally {
                 _isAuthBusy.value = false
             }
@@ -1931,53 +2463,133 @@ class TradingViewModel(
                 val current = practiceSession.value
                 val baseUrl = integrationSettings.value.backendBaseUrl
                 val token = credentialVault.getBackendToken()
-                if (current.connectionMode == PracticeConnectionMode.HYBRID_BACKEND && backendClient.isValidHttpUrl(baseUrl)) {
-                    val statusRes = backendClient.fetchPracticeStatus(
-                        baseUrl = baseUrl,
-                        bearerToken = token,
-                        rawEmail = current.email,
-                        displayName = current.displayName,
-                        rememberSession = current.rememberSession
-                    )
-                    val resolved = if (statusRes.isSuccess && statusRes.getOrNull()?.connected == true) {
-                        statusRes
-                    } else {
-                        val savedEmail = credentialVault.getPracticeEmail()
-                        val savedPass = credentialVault.getPracticePassword()
-                        if (!savedEmail.isNullOrBlank() && !savedPass.isNullOrBlank()) {
-                            backendClient.loginPracticeAccount(
+                when (current.connectionMode) {
+                    PracticeConnectionMode.IQ_OPTION_DIRECT -> {
+                        if (iqOptionClient.isConnected) {
+                            val balRes = iqOptionClient.refreshPracticeBalance()
+                            if (balRes.isSuccess) {
+                                val info = balRes.getOrThrow()
+                                localRepository.updateUserBalanceAndMode(
+                                    userId = currentUserId,
+                                    newBalance = info.amount,
+                                    mode = ExecutionMode.SIMULATION,
+                                    markSavedTimestamp = true
+                                )
+                                _livePracticeSession.value = current.copy(
+                                    connected = true,
+                                    connectorName = "IQ Option Practice (Real)",
+                                    practiceBalance = info.amount,
+                                    practiceBalanceId = info.balanceId,
+                                    currency = info.currency,
+                                    isRealBrokerSession = true,
+                                    statusDetail = "IQ Option Practice ออนไลน์ (ID #${info.balanceId})"
+                                )
+                                _snackbarMessage.value = "ทดสอบ IQ Option Practice ผ่าน (${info.currency} ${format2(info.amount)} • #${info.balanceId})"
+                            } else {
+                                _snackbarMessage.value = "ทดสอบ IQ Option Practice ไม่สำเร็จ: ${balRes.exceptionOrNull()?.localizedMessage}"
+                            }
+                        } else {
+                            val reconn = iqOptionClient.reconnectWithSavedCredentials(
+                                credentialVault.getIqOptionSsid(),
+                                current.email,
+                                credentialVault.getPracticePassword()
+                            )
+                            when (reconn) {
+                                is IqOptionAuthOutcome.Success -> {
+                                    localRepository.updateUserBalanceAndMode(
+                                        userId = currentUserId,
+                                        newBalance = reconn.balanceInfo.amount,
+                                        mode = ExecutionMode.SIMULATION,
+                                        markSavedTimestamp = true
+                                    )
+                                    _livePracticeSession.value = current.copy(
+                                        connected = true,
+                                        practiceBalance = reconn.balanceInfo.amount,
+                                        practiceBalanceId = reconn.balanceInfo.balanceId,
+                                        currency = reconn.balanceInfo.currency,
+                                        latencyMs = reconn.latencyMs,
+                                        isRealBrokerSession = true,
+                                        statusDetail = "เชื่อมต่อ IQ Option Practice สำเร็จ (#${reconn.balanceInfo.balanceId})"
+                                    )
+                                    startMarketStream()
+                                    _snackbarMessage.value = "เชื่อมต่อ IQ Option Practice สำเร็จ (${reconn.balanceInfo.currency} ${format2(reconn.balanceInfo.amount)})"
+                                }
+                                is IqOptionAuthOutcome.RequiresTwoFactor -> {
+                                    _livePracticeSession.value = current.copy(
+                                        connected = false,
+                                        requiresTwoFactor = true,
+                                        twoFactorToken = reconn.twoFactorToken,
+                                        twoFactorMethod = reconn.method,
+                                        statusDetail = reconn.detail
+                                    )
+                                    _snackbarMessage.value = reconn.detail
+                                }
+                                is IqOptionAuthOutcome.Error -> {
+                                    _livePracticeSession.value = current.copy(connected = false, statusDetail = reconn.message)
+                                    _snackbarMessage.value = reconn.message
+                                }
+                            }
+                        }
+                    }
+                    PracticeConnectionMode.HYBRID_BACKEND -> {
+                        if (backendClient.isValidHttpUrl(baseUrl)) {
+                            val statusRes = backendClient.fetchPracticeStatus(
                                 baseUrl = baseUrl,
                                 bearerToken = token,
-                                email = savedEmail,
-                                password = savedPass,
+                                rawEmail = current.email,
                                 displayName = current.displayName,
                                 rememberSession = current.rememberSession
                             )
-                        } else statusRes
+                            val resolved = if (statusRes.isSuccess && statusRes.getOrNull()?.connected == true) {
+                                statusRes
+                            } else {
+                                val savedEmail = credentialVault.getPracticeEmail()
+                                val savedPass = credentialVault.getPracticePassword()
+                                if (!savedEmail.isNullOrBlank() && !savedPass.isNullOrBlank()) {
+                                    backendClient.loginPracticeAccount(
+                                        baseUrl = baseUrl,
+                                        bearerToken = token,
+                                        email = savedEmail,
+                                        password = savedPass,
+                                        displayName = current.displayName,
+                                        rememberSession = current.rememberSession
+                                    )
+                                } else statusRes
+                            }
+                            resolved.onSuccess { refreshed ->
+                                localRepository.updateUserBalanceAndMode(
+                                    userId = currentUserId,
+                                    newBalance = refreshed.practiceBalance,
+                                    mode = ExecutionMode.SIMULATION,
+                                    markSavedTimestamp = true
+                                )
+                                _livePracticeSession.value = refreshed.copy(
+                                    isAuthenticated = current.isAuthenticated,
+                                    hasSavedCredentials = current.hasSavedCredentials
+                                )
+                                _backendHealth.value = backendClient.checkHealth(baseUrl, token)
+                                _snackbarMessage.value = "ทดสอบการเชื่อมต่อ Practice สำเร็จ: ${refreshed.connectorName} (${String.format("%.1f", refreshed.latencyMs)}ms)"
+                            }.onFailure { err ->
+                                val safeErr = SecretRedactor.redact(err.localizedMessage, token).ifBlank { "Backend offline" }
+                                _snackbarMessage.value = "เชื่อมต่อ Hybrid Practice ไม่สำเร็จ: $safeErr"
+                            }
+                        } else {
+                            _snackbarMessage.value = "กรุณาระบุ FastAPI Backend URL ก่อนทดสอบโหมด Hybrid"
+                        }
                     }
-                    resolved.onSuccess { refreshed ->
-                        _livePracticeSession.value = refreshed.copy(
-                            isAuthenticated = current.isAuthenticated,
-                            hasSavedCredentials = current.hasSavedCredentials
+                    PracticeConnectionMode.STANDALONE_ON_DEVICE -> {
+                        val price = _terminalState.value.candles.lastOrNull()?.close ?: 1.0845
+                        val bal = currentBalance()
+                        _livePracticeSession.value = current.copy(
+                            connected = true,
+                            connectorName = "Local On-Device Practice",
+                            practiceBalance = bal,
+                            marketPrice = price,
+                            latencyMs = 1.1,
+                            statusDetail = "Room SQLite & On-Device ML พร้อมทดสอบ (${databaseStats.value.totalTrades} ไม้ในเครื่อง)"
                         )
-                        _backendHealth.value = backendClient.checkHealth(baseUrl, token)
-                        _snackbarMessage.value = "ทดสอบการเชื่อมต่อ Practice สำเร็จ: ${refreshed.connectorName} (${String.format("%.1f", refreshed.latencyMs)}ms)"
-                    }.onFailure { err ->
-                        val safeErr = SecretRedactor.redact(err.localizedMessage, token).ifBlank { "Backend offline" }
-                        _snackbarMessage.value = "เชื่อมต่อ Hybrid Practice ไม่สำเร็จ: $safeErr"
+                        _snackbarMessage.value = "ทดสอบ Standalone Practice ผ่าน (Balance $${format2(bal)} • SIM Locked)"
                     }
-                } else {
-                    val price = _terminalState.value.candles.lastOrNull()?.close ?: 1.0845
-                    val bal = currentBalance()
-                    _livePracticeSession.value = current.copy(
-                        connected = true,
-                        connectorName = "Local On-Device Practice",
-                        practiceBalance = bal,
-                        marketPrice = price,
-                        latencyMs = 1.1,
-                        statusDetail = "Room SQLite & On-Device ML พร้อมทดสอบ (${databaseStats.value.totalTrades} ไม้ในเครื่อง)"
-                    )
-                    _snackbarMessage.value = "ทดสอบ Standalone Practice ผ่าน (Balance $${format2(bal)} • SIM Locked)"
                 }
             } finally {
                 _isAuthBusy.value = false
@@ -1994,6 +2606,8 @@ class TradingViewModel(
                     localRepository.saveRiskPolicy(policy.copy(autoTradeEnabled = false))
                 }
                 backendClient.disconnectTickStream()
+                iqOptionClient.disconnect()
+                pendingIqTrades.clear()
 
                 val baseUrl = integrationSettings.value.backendBaseUrl
                 if (practiceSession.value.connectionMode == PracticeConnectionMode.HYBRID_BACKEND &&
@@ -2153,8 +2767,12 @@ class TradingViewModel(
         }
     }
 
-    private suspend fun updateProfileAndDailySummary(pnl: Double, won: Boolean) {
-        val updatedBal = (currentBalance() + pnl).coerceAtLeast(0.0)
+    private suspend fun updateProfileAndDailySummary(
+        pnl: Double,
+        won: Boolean,
+        overrideBalance: Double? = null
+    ) {
+        val updatedBal = (overrideBalance ?: (currentBalance() + pnl)).coerceAtLeast(0.0)
         localRepository.updateUserBalanceAndMode(
             userId = currentUserId,
             newBalance = updatedBal,
@@ -2223,6 +2841,7 @@ class TradingViewModel(
         super.onCleared()
         marketFeedJob?.cancel()
         backendClient.disconnectTickStream()
+        iqOptionClient.disconnect()
     }
 
     private companion object {

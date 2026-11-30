@@ -122,9 +122,11 @@ fun SettingsDocsScreen(
         backendBaseUrl: String,
         backendWsUrl: String,
         backendToken: String?,
-        rememberSession: Boolean
-    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+        rememberSession: Boolean,
+        otpCode: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     onTestPracticeConnection: () -> Unit = {},
+    onSyncPracticeBalance: () -> Unit = {},
     onSignOutPractice: (clearSavedCredentials: Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -164,6 +166,7 @@ fun SettingsDocsScreen(
     var showEditCredentials by remember { mutableStateOf(false) }
     var practiceEmailInput by remember(practiceSession.email) { mutableStateOf(practiceSession.email) }
     var practicePasswordInput by remember { mutableStateOf("") }
+    var practiceOtpInput by remember { mutableStateOf("") }
     var practicePasswordVisible by remember { mutableStateOf(false) }
     var practiceModeInput by remember(practiceSession.connectionMode) { mutableStateOf(practiceSession.connectionMode) }
     var practiceRememberInput by remember(practiceSession.rememberSession) { mutableStateOf(practiceSession.rememberSession) }
@@ -271,20 +274,21 @@ fun SettingsDocsScreen(
                         }
                     }
 
+                    val balIdSuffix = practiceSession.practiceBalanceId?.let { " • ID #$it" }.orEmpty()
                     Text(
-                        text = "โหมด: ${practiceSession.connectionMode.label} (${practiceSession.connectorName})",
+                        text = "โหมด: ${practiceSession.connectionMode.label} (${practiceSession.connectorName})$balIdSuffix",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Balance: $${String.format("%,.2f", userProfile?.simulationBalance ?: practiceSession.practiceBalance)} • Latency: ${String.format("%.1f", practiceSession.latencyMs)}ms • ${practiceSession.statusDetail}",
+                        text = "Balance (${practiceSession.currency}): $${String.format("%,.2f", userProfile?.simulationBalance ?: practiceSession.practiceBalance)} • Latency: ${String.format("%.1f", practiceSession.latencyMs)}ms • ${practiceSession.statusDetail}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
                             onClick = onTestPracticeConnection,
@@ -298,8 +302,21 @@ fun SettingsDocsScreen(
                             if (isAuthBusy) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             } else {
-                                Text("ทดสอบ Practice")
+                                Text("ทดสอบ", maxLines = 1)
                             }
+                        }
+                        OutlinedButton(
+                            onClick = onSyncPracticeBalance,
+                            enabled = !isAuthBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("sync_practice_balance_button")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text("ซิงค์ยอด", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { showEditCredentials = !showEditCredentials },
@@ -309,12 +326,18 @@ fun SettingsDocsScreen(
                                 .height(48.dp)
                                 .testTag("practice_edit_credentials_toggle")
                         ) {
-                            Text(if (showEditCredentials) "ซ่อนฟอร์มแก้ไข" else "เปลี่ยนบัญชี/โหมด")
+                            Text(if (showEditCredentials) "ซ่อน" else "เปลี่ยนโหมด", maxLines = 1)
                         }
                     }
 
                     AnimatedVisibility(visible = showEditCredentials) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FilterChip(
+                                selected = practiceModeInput == PracticeConnectionMode.IQ_OPTION_DIRECT,
+                                onClick = { practiceModeInput = PracticeConnectionMode.IQ_OPTION_DIRECT },
+                                label = { Text("IQ Option จริง (บนมือถือ)", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.fillMaxWidth().testTag("connect_practice_mode_iq_direct")
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -322,7 +345,7 @@ fun SettingsDocsScreen(
                                 FilterChip(
                                     selected = practiceModeInput == PracticeConnectionMode.STANDALONE_ON_DEVICE,
                                     onClick = { practiceModeInput = PracticeConnectionMode.STANDALONE_ON_DEVICE },
-                                    label = { Text("Standalone", style = MaterialTheme.typography.labelSmall) },
+                                    label = { Text("Standalone Sim", style = MaterialTheme.typography.labelSmall) },
                                     modifier = Modifier.weight(1f).testTag("connect_practice_mode_standalone")
                                 )
                                 FilterChip(
@@ -355,6 +378,15 @@ fun SettingsDocsScreen(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("connect_practice_password_input")
                             )
+                            if (practiceModeInput != PracticeConnectionMode.STANDALONE_ON_DEVICE) {
+                                OutlinedTextField(
+                                    value = practiceOtpInput,
+                                    onValueChange = { practiceOtpInput = it },
+                                    label = { Text("รหัส 2FA / OTP (ถ้าเปิดใช้)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("connect_practice_otp_input")
+                                )
+                            }
                             CheckOptionRow("จดจำและเข้ารหัสใน Android Keystore AES-256", practiceRememberInput) {
                                 practiceRememberInput = it
                             }
@@ -368,9 +400,11 @@ fun SettingsDocsScreen(
                                         backendUrl,
                                         wsUrl,
                                         backendTokenInput.takeIf { it.isNotBlank() },
-                                        practiceRememberInput
+                                        practiceRememberInput,
+                                        practiceOtpInput
                                     )
                                     practicePasswordInput = ""
+                                    practiceOtpInput = ""
                                     showEditCredentials = false
                                 },
                                 enabled = !isAuthBusy,
@@ -740,8 +774,8 @@ fun SettingsDocsScreen(
                     }
 
                     DocAccordionItem(
-                        title = "1. สถาปัตยกรรม Hybrid และความปลอดภัยของ Broker",
-                        body = "แอปออกแบบด้วย Hybrid Architecture: โหมด SIMULATION ทำงานได้ทันทีบนมือถือ ส่วนการเชื่อมต่อโบรกเกอร์ IQ Option จริงต้องทำงานผ่าน Python FastAPI Backend ภายนอกที่แยก Broker Connector Interface อิสระ แอป Android จะไม่เก็บรหัสผ่านโบรกเกอร์เด็ดขาด และโหมด LIVE จะถูกล็อกจนกว่า Backend จะผ่านการตรวจสอบ"
+                        title = "1. สถาปัตยกรรม Hybrid และบัญชี IQ Option Practice จริง",
+                        body = "แอปเชื่อมต่อบัญชี Practice (type=4) ของ IQ Option จริงได้ทั้งแบบตรงจากมือถือ (HTTPS v2 Auth + WebSocket wss://iqoption.com/echo/websocket) และผ่าน Python FastAPI Backend ข้อมูลรหัสผ่านและ ssid ถูกเข้ารหัสด้วย Android Keystore AES-256-GCM และล็อกเฉพาะยอด Practice เท่านั้น (ปฏิเสธบัญชีเงินจริง type=1)"
                     )
                     DocAccordionItem(
                         title = "2. การอ่านสัญญาณ AI และตัวชี้วัดเทคนิค",
