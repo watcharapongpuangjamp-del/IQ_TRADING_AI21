@@ -1175,6 +1175,19 @@ class TradingEnginesUnitTest {
         assertEquals(0L, expBinary % 900L)
         assertTrue(expBinary - 1_700_000_010L >= 300L)
 
+        // Binary expiry is aligned to broker quarter-hour slots with a 13-minute
+        // minimum lead in this implementation; it is not a fixed 15-minute duration.
+        for (second in 0L..59L) {
+            val now = 1_700_000_000L + second
+            val (expiry, optionType) = codec.computeExpirationTimestamp(now, 900)
+            assertEquals(1, optionType)
+            assertEquals(0L, expiry % 900L)
+            assertTrue(
+                "Binary remaining duration must follow the broker-aligned 13-28 minute window",
+                (expiry - now) in 780L..1680L
+            )
+        }
+
         assertEquals(listOf(1, 76), codec.candidateActiveIds("EUR/USD"))
 
         // Phase C1 is Binary-only. Chart timeframe must not change the contract expiry.
