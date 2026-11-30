@@ -2213,8 +2213,8 @@ class TradingViewModel(
     fun toggleAutoTrade(enabled: Boolean) {
         viewModelScope.launch {
             val policy = currentRiskPolicy()
-            if (enabled && _backendHealth.value.connected && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
-                _snackbarMessage.value = "Cripsy Practice เชื่อมต่อแบบ READ-ONLY — ไม่อนุญาตเปิด Auto Trade"
+            if (enabled && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
+                _snackbarMessage.value = "Cripsy Phase C1 อนุญาตเฉพาะ Manual Classic Binary — ไม่อนุญาตเปิด Auto Trade"
                 return@launch
             }
             if (enabled && policy.emergencyStopped) {
