@@ -131,6 +131,7 @@ class CripsyPracticeConnector(BrokerConnector):
         return self._client
 
     async def get_assets(self) -> List[Dict[str, Any]]:
+        await self.get_balance_snapshot()
         client = self._require_client()
         raw = await asyncio.to_thread(client.assets)
         if not isinstance(raw, list):
@@ -163,6 +164,7 @@ class CripsyPracticeConnector(BrokerConnector):
         return assets
 
     async def get_asset_status(self, instrument: str) -> str:
+        await self.get_balance_snapshot()
         client = self._require_client()
         status_value = await asyncio.to_thread(client.asset_status, instrument)
         status_text = str(status_value).split(".")[-1]
@@ -171,6 +173,7 @@ class CripsyPracticeConnector(BrokerConnector):
         return status_text
 
     async def get_payout(self, instrument: str, expiration_seconds: int) -> Dict[str, Any]:
+        await self.get_balance_snapshot()
         client = self._require_client()
         if not 1 <= int(expiration_seconds) <= 86400:
             raise ValueError("Payout expiration must be between 1 and 86400 seconds.")
@@ -192,6 +195,7 @@ class CripsyPracticeConnector(BrokerConnector):
         }
 
     async def get_ticks(self, instrument: str, seconds: float = 2.0) -> List[Dict[str, Any]]:
+        await self.get_balance_snapshot()
         client = self._require_client()
         duration = float(seconds)
         if not math.isfinite(duration) or not 0.1 <= duration <= 5.0:
@@ -223,6 +227,7 @@ class CripsyPracticeConnector(BrokerConnector):
         )
 
     async def get_candles(self, instrument: str, timeframe: str, limit: int = 80) -> List[Dict[str, float]]:
+        await self.get_balance_snapshot()
         client = self._require_client()
         if timeframe not in self._INTERVALS:
             raise ValueError(f"Unsupported timeframe: {timeframe}")
