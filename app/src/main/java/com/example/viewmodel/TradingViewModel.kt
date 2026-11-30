@@ -9,6 +9,7 @@ import com.example.data.remote.BrokerAssetStatusDto
 import com.example.data.remote.BrokerPayoutDto
 import com.example.data.remote.BrokerTickDto
 import com.example.data.remote.IqOptionAuthOutcome
+import com.example.data.remote.IqOptionProtocolCodec
 import com.example.data.remote.IqOptionDirectClient
 import com.example.data.remote.IqOptionSettlement
 import com.example.data.remote.MarketIntelligenceResponseDto
