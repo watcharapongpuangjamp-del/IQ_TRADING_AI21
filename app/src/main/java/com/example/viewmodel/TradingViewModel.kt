@@ -539,11 +539,13 @@ class TradingViewModel(
         }
         viewModelScope.launch {
             val current = activeStrategy()
-            if (current.timeframe != timeframe.code || current.expirySeconds != timeframe.defaultExpirySec) {
+            val binaryContractExpiry = IqOptionProtocolCodec.BINARY_CONTRACT_EXPIRY_SECONDS
+            if (current.timeframe != timeframe.code || current.expirySeconds != binaryContractExpiry) {
                 localRepository.saveStrategy(
                     current.copy(
                         timeframe = timeframe.code,
-                        expirySeconds = timeframe.defaultExpirySec
+                        // Persist chart timeframe separately from the Binary contract expiry.
+                        expirySeconds = binaryContractExpiry
                     )
                 )
             }
@@ -3310,7 +3312,7 @@ class TradingViewModel(
         return base.copy(
             instrument = term.selectedInstrument,
             timeframe = term.selectedTimeframe.code,
-            expirySeconds = term.selectedTimeframe.defaultExpirySec
+            expirySeconds = IqOptionProtocolCodec.BINARY_CONTRACT_EXPIRY_SECONDS
         )
     }
 
