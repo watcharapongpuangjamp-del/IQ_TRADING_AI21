@@ -108,6 +108,7 @@ fun SettingsDocsScreen(
     practiceConnectionState: String = "DISCONNECTED",
     practiceSessionVerified: Boolean = false,
     practiceBalance: Double? = null,
+    practiceCurrencyCode: String? = null,
     onConnectPractice: (email: String, password: String, remember: Boolean) -> Unit = { _, _, _ -> },
     onDisconnectPractice: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -219,7 +220,7 @@ fun SettingsDocsScreen(
                         color = if (practiceSessionVerified) tradingColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (practiceSessionVerified && practiceBalance != null) {
-                        Text("ยอดเงิน Practice จาก Broker: ${String.format(Locale.US, "%.2f", practiceBalance)}")
+                        Text("ยอดเงิน Practice จาก Broker: ${String.format(Locale.US, "%.2f", practiceBalance)} ${practiceCurrencyCode.orEmpty()}")
                     }
                     OutlinedTextField(
                         value = iqOptionEmail,
