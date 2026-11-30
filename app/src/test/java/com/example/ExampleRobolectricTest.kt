@@ -10,6 +10,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.ui.AppNavigation
 import com.example.ui.theme.IQTradingTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
