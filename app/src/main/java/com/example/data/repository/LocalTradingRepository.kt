@@ -6,6 +6,10 @@ import com.example.data.local.LocalRiskPolicyEntity
 import com.example.data.local.LocalStrategyConfigEntity
 import com.example.data.local.LocalTradeCacheEntity
 import com.example.data.local.LocalUserProfileEntity
+import com.example.data.local.TerminalLogEntity
+import com.example.data.local.TerminalLogEntry
+import com.example.data.local.TerminalLogLevel
+import com.example.data.local.TerminalLogPreferencesEntity
 import com.example.data.local.TradingDao
 import com.example.data.local.TradingDatabase
 import com.example.model.Candle
@@ -33,6 +37,26 @@ import java.util.UUID
 class LocalTradingRepository(
     private val tradingDao: TradingDao
 ) {
+    fun observeTerminalLogs(userId: String): Flow<List<TerminalLogEntry>> =
+        tradingDao.observeTerminalLogs(userId).map { rows ->
+            rows.map { TerminalLogEntry(it.id, it.userId, TerminalLogLevel.safeValueOf(it.level), it.category, it.message, it.details, it.timestampMillis) }
+        }
+
+    fun observeTerminalLogPreferences(userId: String): Flow<TerminalLogPreferencesEntity?> =
+        tradingDao.observeTerminalLogPreferences(userId)
+
+    suspend fun appendTerminalLog(userId: String, level: TerminalLogLevel, category: String, message: String, details: String? = null): Result<Unit> = runLocalWrite {
+        val now = System.currentTimeMillis()
+        tradingDao.insertTerminalLog(TerminalLogEntity(UUID.randomUUID().toString(), userId, level.name, category.trim().take(40).ifBlank { "SYSTEM" }, message.trim().take(500), details?.take(2000), now))
+        tradingDao.trimTerminalLogs(userId)
+    }
+
+    suspend fun saveTerminalLogPreferences(userId: String, minimumLevel: TerminalLogLevel, notificationsEnabled: Boolean): Result<Unit> = runLocalWrite {
+        tradingDao.upsertTerminalLogPreferences(TerminalLogPreferencesEntity(userId, minimumLevel.name, notificationsEnabled, System.currentTimeMillis()))
+    }
+
+    suspend fun clearTerminalLogs(userId: String): Result<Unit> = runLocalWrite { tradingDao.clearTerminalLogs(userId) }
+
     fun todayDateKey(): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
