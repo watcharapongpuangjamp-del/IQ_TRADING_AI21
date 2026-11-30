@@ -13,6 +13,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.io.BufferedInputStream
 import java.util.concurrent.TimeUnit
 
 data class AppUpdateInfo(
@@ -103,15 +104,35 @@ class AppUpdateManager(private val context: Context) {
                 val body = requireNotNull(response.body) { "ไม่พบไฟล์ APK" }
                 val directory = File(context.cacheDir, "updates").apply { mkdirs() }
                 val apk = File(directory, "iq-trading-ai-${info.versionCode}.apk")
-                body.byteStream().use { input ->
-                    apk.outputStream().use { output -> input.copyTo(output) }
+                val partial = File(directory, "${apk.name}.part")
+                check(body.contentLength() <= 0L || body.contentLength() <= 200L * 1024L * 1024L) {
+                    "ไฟล์ APK ใหญ่เกินขนาดที่อนุญาต"
                 }
                 val digest = MessageDigest.getInstance("SHA-256")
-                    .digest(apk.readBytes())
-                    .joinToString("") { "%02x".format(it) }
-                check(digest.equals(info.sha256, ignoreCase = true)) {
-                    apk.delete()
+                var totalBytes = 0L
+                BufferedInputStream(body.byteStream()).use { input ->
+                    partial.outputStream().buffered().use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            totalBytes += count
+                            check(totalBytes <= 200L * 1024L * 1024L) {
+                                "ไฟล์ APK ใหญ่เกินขนาดที่อนุญาต"
+                            }
+                            digest.update(buffer, 0, count)
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                check(actualSha256.equals(info.sha256, ignoreCase = true)) {
+                    partial.delete()
                     "SHA-256 ไม่ตรงกับ Manifest ยกเลิกการติดตั้ง"
+                }
+                check(partial.renameTo(apk)) {
+                    partial.delete()
+                    "ไม่สามารถบันทึกไฟล์ APK ที่ตรวจสอบแล้ว"
                 }
                 apk
             }
@@ -121,15 +142,15 @@ class AppUpdateManager(private val context: Context) {
     fun canRequestPackageInstalls(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
 
-    fun openInstallPermissionSettings() {
+    fun installPermissionSettingsIntent(): Intent? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val intent = Intent(
+            Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
+            )
+        } else {
+            null
         }
-    }
 
     fun install(apk: File) {
         val uri = FileProvider.getUriForFile(
