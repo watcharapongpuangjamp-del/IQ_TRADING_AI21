@@ -1953,14 +1953,21 @@ class TradingViewModel(
             }
             _terminalState.update { it.copy(isReconciling = true) }
             val token = credentialVault.getBackendToken()
+            appendTerminalLog(TerminalLogLevel.INFO, "RECONCILE", "Starting broker reconciliation")
             backendClient.reconcileOrders(baseUrl, token, orderId)
                 .onSuccess { summary ->
                     refreshBackendExecutionState(baseUrl, token)
+                    appendTerminalLog(
+                        if (summary.unknownCount > 0 || summary.pendingCount > 0) TerminalLogLevel.WARNING else TerminalLogLevel.INFO,
+                        "RECONCILE",
+                        "Checked ${summary.checkedCount}; settled ${summary.settledCount}; pending ${summary.pendingCount}; unknown ${summary.unknownCount}; failed ${summary.failedCount}"
+                    )
                     _snackbarMessage.value = summary.message.ifBlank {
                         "ตรวจสอบออเดอร์ ${summary.checkedCount} รายการ: ปิดบัญชี ${summary.settledCount} รายการ"
                     }
                 }
                 .onFailure {
+                    appendTerminalLog(TerminalLogLevel.ERROR, "RECONCILE", "Reconciliation failed: ${it.localizedMessage}")
                     _snackbarMessage.value = "Reconciliation ไม่สำเร็จ: ${it.localizedMessage}"
                 }
             _terminalState.update { it.copy(isReconciling = false) }
@@ -2051,13 +2058,18 @@ class TradingViewModel(
     }
 
     private suspend fun refreshBackendExecutionState(baseUrl: String, token: String?) {
-        backendClient.fetchTradingState(baseUrl, token).onSuccess { stateDto ->
-            _terminalState.update { it.copy(unresolvedOrdersCount = stateDto.unresolved_orders_count) }
+        // Prefer the backend's aggregate count; the orders list is a fallback.
+        // Never max() a newly fetched count with the old UI value, because that
+        // prevents the unresolved badge from returning to zero after settlement.
+        val authoritativeCount = backendClient.fetchTradingState(baseUrl, token)
+            .getOrNull()?.unresolved_orders_count
+        val orders = backendClient.fetchBackendOrders(baseUrl, token, limit = 30).getOrNull()
+        if (orders != null) {
+            _backendOrders.value = orders
         }
-        backendClient.fetchBackendOrders(baseUrl, token, limit = 30).onSuccess { list ->
-            _backendOrders.value = list
-            val unresolved = list.count { it.requiresReconciliation }
-            _terminalState.update { it.copy(unresolvedOrdersCount = maxOf(it.unresolvedOrdersCount, unresolved)) }
+        val refreshedCount = authoritativeCount ?: orders?.count { it.requiresReconciliation }
+        if (refreshedCount != null) {
+            _terminalState.update { it.copy(unresolvedOrdersCount = refreshedCount) }
         }
     }
 
