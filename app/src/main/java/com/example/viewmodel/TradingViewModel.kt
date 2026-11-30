@@ -285,11 +285,7 @@ class TradingViewModel(
             val threshold = TerminalLogLevel.safeValueOf(prefs?.minimumLevel)
             if (level == TerminalLogLevel.CRITICAL || (prefs?.notificationsEnabled != false && level.rank >= threshold.rank && level.rank >= TerminalLogLevel.WARNING.rank)) {
                 val body = safeDetails?.takeIf { it.isNotBlank() } ?: safeMessage
-                if (level == TerminalLogLevel.ERROR || level == TerminalLogLevel.CRITICAL) {
-                    notificationHelper.notifyRiskAlert("[${level.label}] $category", body)
-                } else {
-                    notificationHelper.notifySignal("[${level.label}] $category", body)
-                }
+                notificationHelper.notifyTerminalAlert("[${level.label}] $category", body, critical = level == TerminalLogLevel.ERROR || level == TerminalLogLevel.CRITICAL)
             }
         }
     }
