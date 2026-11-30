@@ -47,17 +47,19 @@ class CripsyAppWiringTests(unittest.TestCase):
             "ask": 1.12350,
             "at_ms": 1_700_000_000_123,
         }
-        with patch.object(connector, "connect", new=AsyncMock(side_effect=no_op_connect)), \\
-             patch.object(connector, "disconnect", new=AsyncMock()), \\
-             patch.object(connector, "get_balance_snapshot", new=AsyncMock(return_value={
-                 "connected": True, "account_type": "PRACTICE", "balance": 10000.0,
-                 "currency": "USD", "balance_id": 123, "source": "CRIPSY_NATIVE",
-             })), \\
-             patch.object(connector, "get_assets", new=AsyncMock(return_value=[{
-                 "symbol": "EURUSD-OTC", "name": "EUR/USD OTC", "class": "Forex",
-                 "opcode": 101, "status": "Open", "payout_percent": 87.0,
-             }])), \\
-             patch.object(connector, "get_ticks", new=AsyncMock(return_value=[native_tick])):
+        with (
+            patch.object(connector, "connect", new=AsyncMock(side_effect=no_op_connect)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            patch.object(connector, "get_balance_snapshot", new=AsyncMock(return_value={
+                "connected": True, "account_type": "PRACTICE", "balance": 10000.0,
+                "currency": "USD", "balance_id": 123, "source": "CRIPSY_NATIVE",
+            })),
+            patch.object(connector, "get_assets", new=AsyncMock(return_value=[{
+                "symbol": "EURUSD-OTC", "name": "EUR/USD OTC", "class": "Forex",
+                "opcode": 101, "status": "Open", "payout_percent": 87.0,
+            }])),
+            patch.object(connector, "get_ticks", new=AsyncMock(return_value=[native_tick])),
+        ):
             with TestClient(app) as client:
                 with client.websocket_connect("/ws/market/EURUSD-OTC?timeframe=1m") as websocket:
                     payload = websocket.receive_json()
