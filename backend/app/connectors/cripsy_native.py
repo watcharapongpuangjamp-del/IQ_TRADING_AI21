@@ -339,7 +339,6 @@ class CripsyPracticeConnector(BrokerConnector):
             "instrument": instrument,
             "amount": float(amount),
             "direction": direction.upper(),
-            "expiry_seconds": int(expiry_seconds),
             "entry_price": entry_price,
             "payout_percent": float(payout["profit_percent"]),
             "balance_id": int(snapshot["balance_id"]),
@@ -378,7 +377,7 @@ class CripsyPracticeConnector(BrokerConnector):
 
     def restore_order_metadata(
         self, order_id: str, *, instrument: str, amount: float, direction: str,
-        expiry_seconds: int, entry_price: float, payout_percent: float,
+        entry_price: float, payout_percent: float,
         correlation_id: Optional[str] = None,
     ) -> None:
         """Restore settlement inputs from the durable SQLite order ledger."""
@@ -387,8 +386,8 @@ class CripsyPracticeConnector(BrokerConnector):
         payout_value = self._finite_number(payout_percent, "restored payout percent")
         if amount_value <= 0 or entry_value <= 0 or not 0 <= payout_value <= 100:
             raise ValueError("Persisted Cripsy order metadata is invalid; settlement remains UNKNOWN.")
-        if direction.upper() not in {"CALL", "PUT"} or expiry_seconds < 60 or expiry_seconds > 3600 or expiry_seconds % 60:
-            raise ValueError("Persisted Cripsy order contract is invalid; settlement remains UNKNOWN.")
+        if direction.upper() not in {"CALL", "PUT"}:
+            raise ValueError("Persisted Cripsy order direction is invalid; settlement remains UNKNOWN.")
         self._orders[str(order_id)] = {
             "instrument": instrument,
             "amount": amount_value,
