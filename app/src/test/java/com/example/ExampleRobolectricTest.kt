@@ -184,6 +184,15 @@ class ExampleRobolectricTest {
       org.junit.Assert.assertFalse(lossSettlement?.won == true)
       assertEquals(-25.0, lossSettlement?.pnl ?: 0.0, 1e-6)
 
+      // Equal is a draw, not a win or a loss; it must carry zero PnL.
+      val drawMsg = org.json.JSONObject(
+        """{"id":987661,"is_closed":true,"win":"equal","amount":25.0,"win_amount":25.0,"value":1.0850,"close_value":1.0850}"""
+      )
+      val drawSettlement = codec.parseOptionSettlement(drawMsg, fallbackStake = 25.0, fallbackEntryPrice = 1.0850)
+      org.junit.Assert.assertNotNull(drawSettlement)
+      org.junit.Assert.assertTrue(drawSettlement?.isDraw == true)
+      assertEquals(0.0, drawSettlement?.pnl ?: Double.NaN, 1e-6)
+
       // 5. Real local HttpServer integration probe with IqOptionDirectClient (2FA & 401 fail-closed)
       val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
       server.createContext("/api/v2/login") { ex ->
