@@ -1433,6 +1433,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             await websocket.accept()
             last_tick_at = 0
             last_tick_key = None
+            last_heartbeat = asyncio.get_running_loop().time()
             try:
                 while True:
                     # Cripsy ticks are collected in short bounded windows. Each returned
@@ -1454,6 +1455,15 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                         last_tick_at = tick_at
                         last_tick_key = tick_key
                         sent_any = True
+                    now = asyncio.get_running_loop().time()
+                    if now - last_heartbeat >= 10.0:
+                        await websocket.send_json({
+                            "type": "cripsy_heartbeat",
+                            "source": "CRIPSY_NATIVE",
+                            "account_type": "PRACTICE",
+                            "instrument": instrument,
+                        })
+                        last_heartbeat = now
                     if not sent_any:
                         await asyncio.sleep(0.1)
             except WebSocketDisconnect:
