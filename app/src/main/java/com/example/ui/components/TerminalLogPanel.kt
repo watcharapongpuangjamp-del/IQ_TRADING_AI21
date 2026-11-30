@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -124,17 +122,16 @@ fun TerminalLogPanel(
                 Text("ไม่มี Log ที่ตรงกับตัวกรอง", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
             } else {
-                LazyColumn(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    items(visible, key = { it.id }) { entry ->
+                    visible.take(20).forEach { entry ->
                         val tint = when (entry.level) {
                             TerminalLogLevel.DEBUG -> MaterialTheme.colorScheme.onSurfaceVariant
                             TerminalLogLevel.INFO -> colors.cyan
                             TerminalLogLevel.WARNING -> colors.warning
-                            TerminalLogLevel.ERROR -> colors.bearish
-                            TerminalLogLevel.CRITICAL -> colors.bearish
+                            TerminalLogLevel.ERROR, TerminalLogLevel.CRITICAL -> colors.bearish
                         }
                         Surface(color = colors.surfaceCanvas, shape = RoundedCornerShape(9.dp)) {
                             Column(modifier = Modifier.fillMaxWidth().padding(9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
