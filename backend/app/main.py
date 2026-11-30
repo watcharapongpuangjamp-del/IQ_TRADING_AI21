@@ -878,14 +878,23 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         request: OrderSubmitRequest,
         db: Session = Depends(get_db),
     ) -> OrderSubmitResponse:
-        if "CRIPSY_NATIVE" in connector.get_capabilities() and not any(
-            capability in connector.get_capabilities()
-            for capability in ("DEMO_ORDERS", "PAPER_ORDERS", "LIVE_ORDERS")
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Cripsy Phase A is Practice read-only; broker order execution is not enabled.",
-            )
+        if isinstance(connector, CripsyPracticeConnector):
+            # Cripsy order submission is explicitly DEMO-only. Recheck both
+            # session and active balance immediately before entering the engine.
+            try:
+                snapshot = await connector.get_balance_snapshot()
+            except (ConnectionError, PermissionError) as exc:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+            if snapshot.get("account_type") != "PRACTICE":
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cripsy Practice account verification failed.")
+            if request.mode != ExecutionMode.DEMO:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cripsy broker orders require explicit DEMO execution mode.")
+            if request.direction not in (TradeDirection.CALL, TradeDirection.PUT):
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cripsy classic orders support CALL or PUT only.")
+            if request.expiry_seconds % 60:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cripsy classic expiry must be a whole number of minutes.")
+        elif "CRIPSY_NATIVE" in connector.get_capabilities():
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cripsy Practice connector is not authorized for this operation.")
         if not INSTRUMENT_PATTERN.match(request.instrument):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid instrument format.")
         try:
