@@ -517,6 +517,13 @@ class TradingEnginesUnitTest {
     }
 
     @Test
+    fun selectedTimeframe_defaultExpiry_isOneToOneInSeconds() {
+        assertEquals(60, com.example.model.Timeframe.M1.defaultExpirySec)
+        assertEquals(300, com.example.model.Timeframe.M5.defaultExpirySec)
+        assertEquals(900, com.example.model.Timeframe.M15.defaultExpirySec)
+    }
+
+    @Test
     fun phase8_performanceAnalyticsEngine_isolatesSimVsLive_andComputesBreakdowns() {
         val baseTime = 1_700_000_000_000L
         val trades = listOf(
