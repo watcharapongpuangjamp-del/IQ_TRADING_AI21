@@ -1525,12 +1525,12 @@ class TradingViewModel(
                     8 -> "DIGITAL"
                     else -> "UNKNOWN"
                 }
-                val acceptedAtEpochSec = System.currentTimeMillis() / 1000L
-                val expectedRemainingSec = (ack.expiresAtSec - acceptedAtEpochSec).coerceAtLeast(0L)
+                val acceptedAtBrokerEpochSec = iqOptionClient.serverNowEpochSec()
+                val expectedRemainingSec = (ack.expiresAtSec - acceptedAtBrokerEpochSec).coerceAtLeast(0L)
                 appendTerminalLog(
                     TerminalLogLevel.INFO,
                     "ORDER_ACCEPTED",
-                    "Practice order accepted: broker_id=${ack.brokerOrderId}, requested_mode=${investmentMode.name}, submitted_option_type_id=${ack.optionTypeId}($submittedContractLabel), requested_expiry=${executionExpirySeconds}s, locally_calculated_expiry_epoch=${ack.expiresAtSec}, estimated_duration_at_acceptance=${expectedRemainingSec}s; Broker ACK does not confirm contract type/expiry"
+                    "Practice order accepted: broker_id=${ack.brokerOrderId}, requested_mode=${investmentMode.name}, submitted_option_type_id=${ack.optionTypeId}($submittedContractLabel), requested_expiry=${executionExpirySeconds}s, locally_calculated_expiry_epoch=${ack.expiresAtSec}, expected_remaining_at_acceptance=${expectedRemainingSec}s; Broker ACK does not confirm contract type/expiry"
                 )
 
                 val updatedPracticeBal = iqOptionClient.currentPracticeBalance
