@@ -193,6 +193,15 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
         self.assertFalse(hasattr(self.client, "last_buy"))
         asyncio.run(connector.disconnect())
 
+    def test_restore_order_metadata_rejects_invalid_expiry(self):
+        connector = CripsyPracticeConnector("practice@example.com", "secret")
+        with self.assertRaisesRegex(ValueError, "expiry is invalid"):
+            connector.restore_order_metadata(
+                "broker-order-123", instrument="EURUSD-OTC", amount=5.0,
+                direction="CALL", expiry_seconds=90, entry_price=1.15,
+                payout_percent=87.0,
+            )
+
     def test_practice_order_rejects_stake_above_verified_balance(self):
         connector = CripsyPracticeConnector("practice@example.com", "secret")
         asyncio.run(connector.connect())
@@ -226,6 +235,7 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
             instrument="EURUSD-OTC",
             amount=5.0,
             direction="CALL",
+            expiry_seconds=60,
             entry_price=1.15,
             payout_percent=87.0,
             correlation_id="corr-restart",
