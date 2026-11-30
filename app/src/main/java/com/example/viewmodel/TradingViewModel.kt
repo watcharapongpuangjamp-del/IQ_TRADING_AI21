@@ -1428,14 +1428,26 @@ class TradingViewModel(
                 )
                 return
             }
-            // The selected 1m/5m/15m timeframe is for chart analysis only.
-            // Binary contract expiry is fixed independently at 15 minutes.
-            val executionExpirySeconds = IqOptionProtocolCodec.BINARY_CONTRACT_EXPIRY_SECONDS
+            // AI Duration policy is separate from chart timeframe. The current
+            // Phase C1 Classic Binary executor has one verified broker duration (900s).
+            // Short Turbo durations remain blocked until their executor/settlement path is verified.
+            val analysisTimeframe = _terminalState.value.selectedTimeframe
+            val preferredDurationSeconds = analysisTimeframe.defaultExpirySec
+            val executionExpirySeconds = IqOptionProtocolCodec.selectDurationSeconds(
+                mode = investmentMode,
+                preferredDurationSeconds = preferredDurationSeconds,
+                confidenceScore = currentSignal.confidenceScore,
+                marketRegime = currentSignal.regime.name
+            )
+            val verifiedExpirySeconds = IqOptionProtocolCodec.requestedExpirySecondsForMode(
+                mode = investmentMode,
+                selectedExpirySeconds = executionExpirySeconds
+            )
 
             appendTerminalLog(
                 TerminalLogLevel.INFO,
-                "EXPIRY",
-                "Order contract request: mode=${investmentMode.name}, timeframe=${_terminalState.value.selectedTimeframe.code}, requested_expiry=${executionExpirySeconds}s"
+                "DURATION",
+                "AI duration policy: analysis_tf=${analysisTimeframe.code}, preferred_duration=${preferredDurationSeconds}s, selected_duration=${verifiedExpirySeconds}s, broker_supported=${IqOptionProtocolCodec.supportedDurationsForMode(investmentMode).joinToString()}s, confidence=${currentSignal.confidenceScore}, regime=${currentSignal.regime.name}"
             )
             _terminalState.update { it.copy(executionStage = ExecutionStage.ORDER_SUBMISSION) }
             val sessionNow = practiceSession.value
