@@ -1,0 +1,143 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.LocalOrderIntentEntity
+import com.example.data.local.LocalOrderLedgerDao
+import com.example.data.local.LocalOrderLifecycleEventEntity
+import com.example.data.local.LocalSettlementEvidenceEntity
+import com.example.data.local.TradingDatabase
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class LocalOrderLedgerDaoTest {
+    private lateinit var database: TradingDatabase
+    private lateinit var dao: LocalOrderLedgerDao
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        database = Room.inMemoryDatabaseBuilder(context, TradingDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        dao = database.localOrderLedgerDao()
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun createIntentWithEvent_isAtomicAndRejectsDuplicateIdempotencyKey() = runBlocking {
+        val first = intent(localOrderId = "local-1", idempotencyKey = "idem-1")
+        assertTrue(dao.createIntentWithEvent(first, event("local-1", "INTENT_CREATED")))
+
+        val duplicate = intent(localOrderId = "local-2", idempotencyKey = "idem-1")
+        assertFalse(dao.createIntentWithEvent(duplicate, event("local-2", "INTENT_CREATED")))
+
+        assertNotNull(dao.getIntent("local-1"))
+        assertNull(dao.getIntent("local-2"))
+    }
+
+    @Test
+    fun stateTransition_isGuardedByExpectedCurrentState() = runBlocking {
+        val order = intent("local-3", "idem-3")
+        assertTrue(dao.createIntentWithEvent(order, event("local-3", "INTENT_CREATED")))
+
+        assertEquals(
+            1,
+            dao.transitionIfCurrent(
+                localOrderId = "local-3",
+                expectedStatuses = listOf("INTENT_CREATED"),
+                newStatus = "SUBMISSION_SENT",
+                updatedAtMillis = 200L
+            )
+        )
+        assertEquals(
+            0,
+            dao.transitionIfCurrent(
+                localOrderId = "local-3",
+                expectedStatuses = listOf("INTENT_CREATED"),
+                newStatus = "BROKER_ACCEPTED",
+                updatedAtMillis = 300L
+            )
+        )
+    }
+
+    @Test
+    fun uncertainSubmission_becomesUnknown_andIsNotAutomaticallyRetried() = runBlocking {
+        val order = intent("local-4", "idem-4").copy(status = "SUBMISSION_SENT")
+        assertTrue(dao.createIntentWithEvent(order, event("local-4", "SUBMISSION_SENT")))
+
+        assertEquals(1, dao.markSubmissionUnknown("local-4", 400L))
+        assertEquals("UNKNOWN", dao.getIntent("local-4")?.status)
+        assertEquals(0, dao.markSubmissionUnknown("local-4", 500L))
+    }
+
+    @Test
+    fun settlementEvidence_rejectsDuplicateLocalOrderAndBrokerOrderIds() = runBlocking {
+        val order = intent("local-5", "idem-5")
+        assertTrue(dao.createIntentWithEvent(order, event("local-5", "INTENT_CREATED")))
+
+        assertEquals(1L, dao.insertSettlementIgnore(settlement("evidence-1", "local-5", "broker-5")))
+        assertEquals(-1L, dao.insertSettlementIgnore(settlement("evidence-2", "local-5", "broker-6")))
+        assertEquals("broker-5", dao.getSettlement("local-5")?.brokerOrderId)
+    }
+
+    private fun intent(localOrderId: String, idempotencyKey: String) = LocalOrderIntentEntity(
+        localOrderId = localOrderId,
+        idempotencyKey = idempotencyKey,
+        accountMode = "PRACTICE",
+        instrument = "EURUSD",
+        timeframe = "M1",
+        direction = "CALL",
+        amountMinor = 100,
+        currencyCode = "USD",
+        expirySeconds = 60,
+        strategyId = "strategy-test",
+        requestFingerprint = "fingerprint-$localOrderId",
+        status = "INTENT_CREATED",
+        createdAtMillis = 100L,
+        updatedAtMillis = 100L
+    )
+
+    private fun event(localOrderId: String, state: String) = LocalOrderLifecycleEventEntity(
+        eventId = "event-$localOrderId-$state",
+        localOrderId = localOrderId,
+        eventType = state,
+        fromState = null,
+        toState = state,
+        source = "LOCAL",
+        evidenceLevel = "LOCAL_OBSERVED",
+        detail = "test",
+        occurredAtMillis = 100L
+    )
+
+    private fun settlement(evidenceId: String, localOrderId: String, brokerOrderId: String) =
+        LocalSettlementEvidenceEntity(
+            evidenceId = evidenceId,
+            localOrderId = localOrderId,
+            brokerOrderId = brokerOrderId,
+            outcome = "WIN",
+            stakeMinor = 100,
+            payoutMinor = 180,
+            netPnlMinor = 80,
+            currencyCode = "USD",
+            evidenceLevel = "BROKER_CONFIRMED",
+            brokerSettledAtMillis = 600L,
+            evidenceHash = "sha256-$evidenceId",
+            recordedAtMillis = 700L
+        )
+}
