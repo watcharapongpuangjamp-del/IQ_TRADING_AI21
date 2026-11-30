@@ -271,6 +271,33 @@ object IqOptionProtocolCodec {
         TradingInvestmentMode.DIGITAL, TradingInvestmentMode.FUTURE -> emptyList()
     }
 
+    /**
+     * Resolve the contract duration independently from chart timeframe.
+     * Blitz is a fixed 60-second Turbo request. The current Binary protocol
+     * only supports the 15-minute slot contract in this connector.
+     */
+    fun requestedExpirySecondsForMode(
+        mode: TradingInvestmentMode,
+        selectedExpirySeconds: Int
+    ): Int = when (mode) {
+        TradingInvestmentMode.BLITZ -> 60
+        TradingInvestmentMode.BINARY -> {
+            require(selectedExpirySeconds == 900) {
+                "IQ Option Binary รองรับเฉพาะ Timeframe 15m ในตัวเชื่อมต่อนี้; เลือก Blitz/Turbo สำหรับ 1m หรือ 5m"
+            }
+            selectedExpirySeconds
+        }
+        TradingInvestmentMode.DIGITAL -> {
+            require(selectedExpirySeconds in setOf(60, 300, 900)) {
+                "Digital expiry ต้องเป็น 60, 300 หรือ 900 วินาที"
+            }
+            selectedExpirySeconds
+        }
+        TradingInvestmentMode.FUTURE -> throw UnsupportedOperationException(
+            "โหมด FX / CFD / Futures ยังไม่มี Executor และ Settlement Protocol ที่ยืนยันแล้ว"
+        )
+    }
+
     fun resolveTradableTargets(
         instrument: String,
         expirySeconds: Int,
@@ -1238,22 +1265,10 @@ class IqOptionDirectClient(
             )
         }
 
-        val requestedExpirySeconds = when (investmentMode) {
-            // Blitz is a dedicated Turbo contract with a fixed 60-second target.
-            TradingInvestmentMode.BLITZ -> 60
-            // Binary contracts are aligned to broker 15-minute expiry slots. Do not
-            // silently turn 1m/5m chart selections into a 6-minute request.
-            TradingInvestmentMode.BINARY -> {
-                require(expirySeconds == 900) {
-                    "IQ Option Binary รองรับเฉพาะ Timeframe 15m ในตัวเชื่อมต่อนี้; เลือก Blitz/Turbo สำหรับ 1m หรือ 5m"
-                }
-                expirySeconds
-            }
-            TradingInvestmentMode.DIGITAL -> expirySeconds.also {
-                require(it in setOf(60, 300, 900)) { "Digital expiry ต้องเป็น 60, 300 หรือ 900 วินาที" }
-            }
-            TradingInvestmentMode.FUTURE -> error("FUTURE mode is blocked above")
-        }
+        val requestedExpirySeconds = IqOptionProtocolCodec.requestedExpirySecondsForMode(
+            mode = investmentMode,
+            selectedExpirySeconds = expirySeconds
+        )
 
         if (investmentMode == TradingInvestmentMode.DIGITAL) {
             val digitalAck = tryPlaceDigitalOption(
