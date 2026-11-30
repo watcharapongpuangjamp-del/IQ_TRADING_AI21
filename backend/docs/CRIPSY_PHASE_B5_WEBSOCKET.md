@@ -26,7 +26,8 @@ No `candle` or `payout_rate` field is emitted for Cripsy events. The backend col
 - The backend confirms the active balance/session is Practice.
 - The requested symbol must exactly match an entry in the broker's native asset catalog and have status `Open`.
 - Each tick collection revalidates the Practice balance/session through the connector.
-- Duplicate or out-of-order tick timestamps are not forwarded.
+- Duplicate tick payloads and out-of-order timestamps are not forwarded.
+- A Practice heartbeat is sent every 10 seconds during quiet markets so broken connections can be detected even when no ticks arrive.
 - A disconnected or changed account closes the stream; it is not switched to Real.
 
 ## Android behavior
