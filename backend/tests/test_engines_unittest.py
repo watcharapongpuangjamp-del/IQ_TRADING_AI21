@@ -1097,6 +1097,12 @@ class TestPurePythonEngines(unittest.TestCase):
             self.assertTrue(dry_run["dry_run_passed"])
             self.assertTrue(dry_run["simulation_locked"])
 
+            # Binary mode must not silently fall back to Turbo when Binary metadata is absent.
+            sent_before_binary_probe = len(fake_ws.sent_open_bodies)
+            with self.assertRaises(RuntimeError):
+                await connector.submit_order("EUR/USD", "1m", "CALL", 50.0, 600, "corr_binary_unavailable")
+            self.assertEqual(len(fake_ws.sent_open_bodies), sent_before_binary_probe)
+
             order = await connector.submit_order("EUR/USD", "1m", "CALL", 50.0, 60, "corr_123")
             self.assertEqual(order.status, "PENDING")
             self.assertEqual(order.lifecycle_state, "PENDING")
