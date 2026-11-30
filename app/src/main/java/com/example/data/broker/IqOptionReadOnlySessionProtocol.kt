@@ -78,8 +78,9 @@ class IqOptionReadOnlySessionProtocol(
                 }
             }
         }
-        profile.requireSinglePracticeBalance()
-        profile
+        val verifiedProfile = profile ?: throw IllegalStateException("Authenticated profile was not received.")
+        verifiedProfile.requireSinglePracticeBalance()
+        verifiedProfile
     }
 
     /**
