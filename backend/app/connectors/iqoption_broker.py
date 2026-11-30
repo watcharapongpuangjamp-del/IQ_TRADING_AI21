@@ -784,9 +784,17 @@ class IQOptionBrokerConnector(BrokerConnector):
                 )
         return out
 
-    def _resolve_targets(self, instrument: str, expiry_seconds: int, fallback_profit: int = 85) -> List[Dict[str, Any]]:
+    def _resolve_targets(
+        self,
+        instrument: str,
+        expiry_seconds: int,
+        fallback_profit: int = 85,
+        allowed_option_type_ids: Optional[List[int]] = None,
+        allow_static_fallback: bool = True,
+    ) -> List[Dict[str, Any]]:
         pref_type = 3 if expiry_seconds <= 300 else 1
         alt_type = 1 if pref_type == 3 else 3
+        option_types = allowed_option_type_ids if allowed_option_type_ids is not None else [pref_type, alt_type]
         base = normalize_iq_ticker(instrument)
         explicit_otc = base.endswith("-OTC")
         root = base[:-4] if explicit_otc else base
@@ -804,26 +812,24 @@ class IQOptionBrokerConnector(BrokerConnector):
         snap = self._init_snapshot
         if snap and snap.get("candidates"):
             open_list = [c for c in snap["candidates"] if c.get("tradable")]
-            if explicit_otc:
-                for c in open_list:
-                    if c["ticker"] == otc and c["option_type_id"] == pref_type:
-                        _add(c)
-                for c in open_list:
-                    if c["ticker"] == otc and c["option_type_id"] == alt_type:
-                        _add(c)
-            else:
-                for t_type, tick in ((pref_type, root), (pref_type, otc), (alt_type, root), (alt_type, otc)):
+            for option_type in option_types:
+                if explicit_otc:
                     for c in open_list:
-                        if c["ticker"] == tick and c["option_type_id"] == t_type:
+                        if c["ticker"] == otc and c["option_type_id"] == option_type:
                             _add(c)
+                else:
+                    for tick in (root, otc):
+                        for c in open_list:
+                            if c["ticker"] == tick and c["option_type_id"] == option_type:
+                                _add(c)
 
-        if not ordered:
+        if not ordered and allow_static_fallback and option_types:
             fallback_ids = (
                 [OTC_ACTIVE_IDS.get(instrument, 76)]
                 if explicit_otc
                 else [self._active_id_cache.get(instrument, PRIMARY_ACTIVE_IDS.get(instrument, 1)), OTC_ACTIVE_IDS.get(instrument, 76)]
             )
-            for opt_type in (pref_type, alt_type):
+            for opt_type in option_types:
                 for aid in fallback_ids:
                     is_otc = aid == OTC_ACTIVE_IDS.get(instrument) and aid != PRIMARY_ACTIVE_IDS.get(instrument)
                     _add(
@@ -907,10 +913,23 @@ class IQOptionBrokerConnector(BrokerConnector):
                 f"Insufficient IQ Option Practice balance (${current_bal:,.2f}) for stake ${amount:,.2f}."
             )
 
-        await self._ensure_init_data(force=False)
+        init_snapshot = await self._ensure_init_data(force=True)
+        if not init_snapshot or not init_snapshot.get("candidates"):
+            raise RuntimeError("IQ Option initialization data unavailable; refusing to submit an order using guessed Active IDs.")
         spec = INSTRUMENT_SPECS.get(instrument, INSTRUMENT_SPECS["EUR/USD"])
         default_profit = int(round(float(spec["payout"]) * 100))
-        targets = self._resolve_targets(instrument, expiry_seconds, default_profit)
+        allowed_option_types = [3] if expiry_seconds <= 300 else [1]
+        targets = self._resolve_targets(
+            instrument,
+            expiry_seconds,
+            default_profit,
+            allowed_option_type_ids=allowed_option_types,
+            allow_static_fallback=False,
+        )
+        if not targets:
+            raise RuntimeError(
+                f"No currently tradable IQ Option asset found for {instrument} and option type {allowed_option_types[0]}."
+            )
 
         corr = correlation_id or f"corr_{uuid.uuid4().hex[:10]}"
         latest_price = 0.0
