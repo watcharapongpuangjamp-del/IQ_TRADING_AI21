@@ -291,6 +291,26 @@ class TradeExecutionEngine:
                 settled_count += 1
                 continue
 
+            is_cripsy_practice = self._connector.name == "Cripsy Native IQ Option Practice"
+            # A local intent ID is not a broker order ID. If the connection was
+            # lost before Cripsy acknowledged the order, querying with our ID
+            # cannot prove rejection or absence. Keep it UNKNOWN and fail closed.
+            if is_cripsy_practice and not record.broker_order_id:
+                record.retry_count += 1
+                record.status = TradeStatus.UNKNOWN.value
+                record.error_detail = (
+                    "Broker Order ID was not received after an ambiguous submission; "
+                    "broker acceptance cannot be determined. Manual verification required."
+                )
+                self._record_transition(
+                    db,
+                    record,
+                    OrderLifecycleState.UNKNOWN,
+                    record.error_detail,
+                )
+                unknown_count += 1
+                continue
+
             lookup_id = record.broker_order_id or record.order_id
             try:
                 # Cripsy keeps a small in-memory cache for the current session,
@@ -310,16 +330,29 @@ class TradeExecutionEngine:
                 res = await self._connector.reconcile_order(lookup_id, correlation_id=record.correlation_id)
             except KeyError as exc:
                 record.retry_count += 1
-                record.error_detail = f"Not found at broker during reconciliation: {exc}"[:500]
-                record.status = TradeStatus.FAILED.value
-                record.reconciled_at = datetime.now(timezone.utc)
-                self._record_transition(
-                    db,
-                    record,
-                    OrderLifecycleState.FAILED,
-                    f"Reconciliation confirmed order absent on broker: {exc}",
-                )
-                failed_count += 1
+                if is_cripsy_practice:
+                    # A lookup miss is not sufficient evidence that an order
+                    # was rejected; retain UNKNOWN instead of releasing the gate.
+                    record.error_detail = f"Cripsy broker lookup is inconclusive: {exc}"[:500]
+                    record.status = TradeStatus.UNKNOWN.value
+                    self._record_transition(
+                        db,
+                        record,
+                        OrderLifecycleState.UNKNOWN,
+                        "Cripsy lookup did not prove order absence; manual verification required.",
+                    )
+                    unknown_count += 1
+                else:
+                    record.error_detail = f"Not found at broker during reconciliation: {exc}"[:500]
+                    record.status = TradeStatus.FAILED.value
+                    record.reconciled_at = datetime.now(timezone.utc)
+                    self._record_transition(
+                        db,
+                        record,
+                        OrderLifecycleState.FAILED,
+                        f"Reconciliation confirmed order absent on broker: {exc}",
+                    )
+                    failed_count += 1
                 continue
             except Exception as exc:
                 record.retry_count += 1
