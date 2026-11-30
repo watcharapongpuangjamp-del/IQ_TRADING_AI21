@@ -132,6 +132,18 @@ class ExampleRobolectricTest {
       assertEquals(21.25, settlement?.pnl ?: 0.0, 1e-6)
       assertEquals(1.0852, settlement?.exitPrice ?: 0.0, 1e-6)
 
+      // Broker metadata is surfaced only when explicitly present in its payload.
+      val verifiedWinMsg = org.json.JSONObject(
+        """{"id":987656,"is_closed":true,"win":"win","amount":25.0,"win_amount":46.25,"value":1.0845,"close_value":1.0852,"expired":1700000900,"option_type_id":1}"""
+      )
+      val verifiedSettlement = codec.parseOptionSettlement(
+        verifiedWinMsg,
+        fallbackStake = 25.0,
+        fallbackEntryPrice = 1.0845
+      )
+      assertEquals(1, verifiedSettlement?.brokerOptionTypeId)
+      assertEquals(1_700_000_900L, verifiedSettlement?.brokerExpiryEpochSec)
+
       val loseMsg = org.json.JSONObject(
         """{"id":987655,"is_closed":true,"win":"loose","amount":25.0,"win_amount":0.0,"value":1.0850,"close_value":1.0842}"""
       )
