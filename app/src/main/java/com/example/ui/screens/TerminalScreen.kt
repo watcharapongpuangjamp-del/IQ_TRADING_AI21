@@ -471,7 +471,7 @@ fun TerminalScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "รอบหมดอายุ Binary 15m • Broker จัดแนวเวลาจริงตามรอบตลาด จึงอาจไม่ครบ 15 นาทีหลังส่งคำสั่ง",
+                    text = "รอบ Binary 15m • ระบบจัดแนวตามรอบ Broker; เวลาคงเหลือที่คำนวณได้อาจประมาณ 13–28 นาที ไม่ใช่ 15 นาทีตายตัว",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
