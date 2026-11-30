@@ -247,7 +247,7 @@ fun TerminalScreen(
             }
         }
 
-        // Cripsy Phase A exposes only Practice session, balance and historical candles.
+        // Cripsy Practice is read-only; Phase B4 adds native market metadata.
         if (isCripsyReadOnly) {
             item {
                 Surface(
@@ -267,12 +267,12 @@ fun TerminalScreen(
                             color = tradingColors.warning
                         )
                         Text(
-                            text = "เชื่อมต่อเพื่ออ่านยอดคงเหลือและแท่งเทียนได้เท่านั้น ขณะนี้ยังไม่เปิดใช้รายการสินทรัพย์จาก Broker, Tick Stream, Payout และการส่งคำสั่งซื้อขาย",
+                            text = "อ่านยอดคงเหลือ แท่งเทียน Asset Catalog, Market Status, Payout และ Tick Snapshot จาก Broker ได้ โดยยังปิดการส่งคำสั่งซื้อขาย",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "ปุ่ม CALL / PUT, Auto Trade และโหมดส่งคำสั่งถูกปิดไว้ใน Phase A",
+                            text = "ปุ่ม CALL / PUT และ Auto Trade ถูกปิดไว้จนกว่าจะผ่านการตรวจสอบ Order Lifecycle",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = tradingColors.warning
@@ -320,7 +320,6 @@ fun TerminalScreen(
                                         enabled = asset.status.equals("Open", ignoreCase = true),
                                         onClick = {
                                             onSelectInstrument(asset.symbol)
-                                            onRefreshCripsyMarketData()
                                         },
                                         label = { Text("${asset.symbol} • ${asset.status}") },
                                         modifier = Modifier.testTag("cripsy_asset_${asset.symbol}")
@@ -504,7 +503,7 @@ fun TerminalScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isCripsyReadOnly) {
                     Text(
-                        text = "สินทรัพย์ที่เลือก: ${terminalState.selectedInstrument} • รายการนี้ยังไม่ใช่ Asset Catalog จาก Broker",
+                        text = "เลือกสินทรัพย์จาก Native Broker Catalog ในแผงด้านบน",
                         style = MaterialTheme.typography.labelSmall,
                         color = tradingColors.warning,
                         modifier = Modifier.testTag("cripsy_fixed_instrument_label")
