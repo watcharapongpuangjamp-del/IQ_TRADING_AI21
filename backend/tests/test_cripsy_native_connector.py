@@ -203,6 +203,32 @@ class CripsyPracticeConnectorTests(unittest.TestCase):
             asyncio.run(connector.submit_order("EURUSD-OTC", "1m", "PUT", 1.0, 75))
         asyncio.run(connector.disconnect())
 
+    def test_settlement_metadata_can_be_restored_after_connector_restart(self):
+        first = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(first.connect())
+        submitted = asyncio.run(first.submit_order("EURUSD-OTC", "1m", "CALL", 5.0, 60, "corr-restart"))
+        self.assertEqual(submitted.payout_percent, 87.0)
+        asyncio.run(first.disconnect())
+
+        # New connector instance simulates a backend process restart.
+        restored = CripsyPracticeConnector("practice@example.com", "secret")
+        asyncio.run(restored.connect())
+        restored.restore_order_metadata(
+            submitted.broker_order_id,
+            instrument="EURUSD-OTC",
+            amount=5.0,
+            direction="CALL",
+            entry_price=1.15,
+            payout_percent=87.0,
+            correlation_id="corr-restart",
+        )
+        self.client.order_result = "Win(0.87)"
+        result = asyncio.run(restored.get_settlement_result(submitted.broker_order_id))
+        self.assertEqual(result.settlement_outcome, "WON")
+        self.assertEqual(result.pnl, 4.35)
+        self.assertEqual(result.correlation_id, "corr-restart")
+        asyncio.run(restored.disconnect())
+
     def test_practice_settlement_uses_native_result_and_real_payout_metadata(self):
         connector = CripsyPracticeConnector("practice@example.com", "secret")
         asyncio.run(connector.connect())
