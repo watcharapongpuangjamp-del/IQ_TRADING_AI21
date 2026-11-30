@@ -395,6 +395,7 @@ private fun LocalTradingShell(
                                 practiceConnectionState = if (terminalState.sessionVerified && terminalState.accountMode == "PRACTICE") "CONNECTED" else if (terminalState.connectionState == "CONNECTING") "CONNECTING" else "DISCONNECTED",
                                 practiceSessionVerified = terminalState.sessionVerified && terminalState.accountMode == "PRACTICE",
                                 practiceBalance = terminalState.brokerBalance,
+                                practiceCurrencyCode = terminalState.brokerCurrencyCode,
                                 onConnectPractice = viewModel::connectPracticeAccount,
                                 onDisconnectPractice = viewModel::disconnectPracticeAccount
                             )
