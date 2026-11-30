@@ -1,0 +1,150 @@
+package com.example.update
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+data class AppUpdateInfo(
+    val versionCode: Long,
+    val versionName: String,
+    val apkUrl: String,
+    val sha256: String,
+    val minSupportedVersionCode: Long,
+    val releaseNotes: String,
+    val channel: String
+)
+
+sealed interface UpdateCheckResult {
+    data class Available(val info: AppUpdateInfo) : UpdateCheckResult
+    data object UpToDate : UpdateCheckResult
+    data class Failed(val message: String) : UpdateCheckResult
+}
+
+class AppUpdateManager(private val context: Context) {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    companion object {
+        // Stable releases only. Beta builds must use a separately reviewed manifest.
+        const val MANIFEST_URL =
+            "https://github.com/watcharapongpuangjamp-del/IQ_TRADING_AI21/releases/latest/download/update.json"
+    }
+
+    suspend fun checkForUpdate(): UpdateCheckResult = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder()
+                .url(MANIFEST_URL)
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext UpdateCheckResult.Failed("GitHub ตอบกลับ HTTP ${response.code}")
+                }
+                val body = response.body?.string()
+                    ?: return@withContext UpdateCheckResult.Failed("ไม่พบข้อมูล Update Manifest")
+                val json = JSONObject(body)
+                val info = AppUpdateInfo(
+                    versionCode = json.getLong("versionCode"),
+                    versionName = json.getString("versionName"),
+                    apkUrl = json.getString("apkUrl"),
+                    sha256 = json.getString("sha256").lowercase(),
+                    minSupportedVersionCode = json.optLong("minSupportedVersionCode", 1L),
+                    releaseNotes = json.optString("releaseNotes", "มีการปรับปรุงประสิทธิภาพและแก้ไขข้อผิดพลาด"),
+                    channel = json.optString("channel", "stable")
+                )
+                require(info.versionCode > 0) { "versionCode ไม่ถูกต้อง" }
+                require(info.apkUrl.startsWith("https://github.com/")) { "แหล่ง APK ไม่ได้รับอนุญาต" }
+                require(info.sha256.matches(Regex("[a-f0-9]{64}"))) { "SHA-256 ไม่ถูกต้อง" }
+                val currentVersion = currentVersionCode()
+                if (info.versionCode <= currentVersion) {
+                    UpdateCheckResult.UpToDate
+                } else {
+                    UpdateCheckResult.Available(info)
+                }
+            }
+        } catch (error: Exception) {
+            UpdateCheckResult.Failed(error.message ?: "ตรวจสอบอัปเดตไม่สำเร็จ")
+        }
+    }
+
+    suspend fun downloadAndVerify(info: AppUpdateInfo): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder().url(info.apkUrl).build()
+            client.newCall(request).execute().use { response ->
+                check(response.isSuccessful) { "ดาวน์โหลด APK ไม่สำเร็จ: HTTP ${response.code}" }
+                val body = requireNotNull(response.body) { "ไม่พบไฟล์ APK" }
+                val directory = File(context.cacheDir, "updates").apply { mkdirs() }
+                val apk = File(directory, "iq-trading-ai-${info.versionCode}.apk")
+                body.byteStream().use { input ->
+                    apk.outputStream().use { output -> input.copyTo(output) }
+                }
+                val digest = MessageDigest.getInstance("SHA-256")
+                    .digest(apk.readBytes())
+                    .joinToString("") { "%02x".format(it) }
+                check(digest.equals(info.sha256, ignoreCase = true)) {
+                    apk.delete()
+                    "SHA-256 ไม่ตรงกับ Manifest ยกเลิกการติดตั้ง"
+                }
+                apk
+            }
+        }
+    }
+
+    fun canRequestPackageInstalls(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+
+    fun openInstallPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
+    fun install(apk: File) {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apk
+        )
+        val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            data = uri
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    private fun currentVersionCode(): Long {
+        val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(context.packageName,
+                android.content.pm.PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            packageInfo.versionCode.toLong()
+        }
+    }
+}
