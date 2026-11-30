@@ -1221,6 +1221,7 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
     val trades = mutableMapOf<String, com.example.data.local.LocalTradeCacheEntity>()
     private val summaries = mutableMapOf<String, com.example.data.local.LocalDailySummaryEntity>()
     private val candles = mutableListOf<com.example.data.local.CachedCandleEntity>()
+    private val pendingIqOrders = mutableMapOf<String, com.example.data.local.PendingIqPracticeOrderEntity>()
 
     override fun observeCandles(instrument: String, timeframe: String) =
         kotlinx.coroutines.flow.flowOf(candles.filter { it.instrument == instrument && it.timeframe == timeframe })
@@ -1270,6 +1271,17 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
     override suspend fun updateTradeSettlement(tradeId: String, exitPrice: Double, status: String, pnl: Double) {
         val current = trades[tradeId] ?: return
         trades[tradeId] = current.copy(exitPrice = exitPrice, status = status, pnl = pnl)
+    }
+
+    override suspend fun getPendingIqPracticeOrders(userId: String) =
+        pendingIqOrders.values.filter { it.userId == userId }
+
+    override suspend fun upsertPendingIqPracticeOrder(order: com.example.data.local.PendingIqPracticeOrderEntity) {
+        pendingIqOrders[order.localTradeId] = order
+    }
+
+    override suspend fun deletePendingIqPracticeOrder(localTradeId: String) {
+        pendingIqOrders.remove(localTradeId)
     }
 
     override fun observeDailySummaries(userId: String) =
