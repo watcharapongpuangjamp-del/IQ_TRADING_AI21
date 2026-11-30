@@ -1517,6 +1517,23 @@ class TradingViewModel(
                     return
                 }
 
+                // The open-option acknowledgement currently does not echo contract type or
+                // expiry. Log the submitted protocol type and locally calculated expiry as
+                // expected values, never as broker-confirmed metadata.
+                val submittedContractLabel = when (ack.optionTypeId) {
+                    3 -> "TURBO"
+                    1 -> "BINARY"
+                    else -> "UNKNOWN"
+                }
+                val expiryEpoch = ack.expiresAtSec
+                val secondsFromLocalClock = (expiryEpoch - System.currentTimeMillis() / 1000L)
+                    .coerceAtLeast(0L)
+                appendTerminalLog(
+                    TerminalLogLevel.INFO,
+                    "BROKER_ACK",
+                    "Practice order accepted: broker_id=${ack.brokerOrderId}, requested_mode=${investmentMode.name}, submitted_option_type_id=${ack.optionTypeId}($submittedContractLabel), expected_expiry_epoch=$expiryEpoch, remaining_at_ack_local_clock=${secondsFromLocalClock}s; contract type/expiry are not echoed by open-option ACK"
+                )
+
                 val updatedPracticeBal = iqOptionClient.currentPracticeBalance
                 localRepository.updateUserBalanceAndMode(
                     userId = currentUserId,
