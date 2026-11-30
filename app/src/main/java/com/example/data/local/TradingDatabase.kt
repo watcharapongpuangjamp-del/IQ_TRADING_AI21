@@ -204,7 +204,12 @@ interface TradingDao {
     )
 
     // --- Durable IQ Option Practice pending orders ---
-    @Query("SELECT * FROM pending_iq_practice_orders WHERE userId = :userId ORDER BY createdAtMillis ASC")
+    @Query(
+        "SELECT p.* FROM pending_iq_practice_orders p " +
+            "LEFT JOIN local_trade_logs t ON t.tradeId = p.localTradeId " +
+            "WHERE p.userId = :userId AND (t.tradeId IS NULL OR t.status IN ('OPEN', 'PENDING', 'UNKNOWN')) " +
+            "ORDER BY p.createdAtMillis ASC"
+    )
     suspend fun getPendingIqPracticeOrders(userId: String): List<PendingIqPracticeOrderEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
