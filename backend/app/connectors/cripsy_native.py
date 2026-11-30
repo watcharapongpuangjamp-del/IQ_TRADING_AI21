@@ -362,11 +362,12 @@ class CripsyPracticeConnector(BrokerConnector):
         value = str(raw).strip().lower().split(".")[-1]
         if value in {"pending", "none", ""}:
             return "PENDING"
-        if value in {"win", "won"}:
+        # Rust Debug representations may include the payout, e.g. Win(0.87).
+        if value.startswith(("win", "won")):
             return "WON"
-        if value in {"loss", "lost", "loose"}:
+        if value.startswith(("loss", "lost", "loose")):
             return "LOST"
-        if value in {"equal", "draw"}:
+        if value.startswith(("equal", "draw")):
             # Current ledger does not model refunded/equal outcomes distinctly.
             return "UNKNOWN"
         return "UNKNOWN"
