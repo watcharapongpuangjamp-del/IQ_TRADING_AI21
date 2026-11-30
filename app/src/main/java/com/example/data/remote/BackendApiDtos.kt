@@ -110,10 +110,13 @@ data class CandleDto(
 @JsonClass(generateAdapter = true)
 data class WebSocketTickDto(
     val type: String = "tick",
+    val source: String? = null,
+    val account_type: String? = null,
     val instrument: String = "EUR/USD",
     val timeframe: String = "1m",
-    val payout_rate: Double = 0.85,
-    val candle: CandleDto? = null
+    val payout_rate: Double? = null,
+    val candle: CandleDto? = null,
+    val tick: BrokerTickDto? = null
 )
 
 @JsonClass(generateAdapter = true)
