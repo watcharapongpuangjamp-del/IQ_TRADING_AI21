@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from app.config import Settings
 from app.connectors.cripsy_native import CripsyPracticeConnector
@@ -58,7 +59,7 @@ class CripsyAppWiringTests(unittest.TestCase):
                 "symbol": "EURUSD-OTC", "name": "EUR/USD OTC", "class": "Forex",
                 "opcode": 101, "status": "Open", "payout_percent": 87.0,
             }])),
-            patch.object(connector, "get_ticks", new=AsyncMock(return_value=[native_tick])),
+            patch.object(connector, "get_ticks", new=AsyncMock(side_effect=[[native_tick], WebSocketDisconnect(code=1000)])),
         ):
             with TestClient(app) as client:
                 with client.websocket_connect("/ws/market/EURUSD-OTC?timeframe=1m") as websocket:
