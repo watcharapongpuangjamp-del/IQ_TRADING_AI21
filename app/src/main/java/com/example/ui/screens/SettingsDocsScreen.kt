@@ -210,7 +210,7 @@ fun SettingsDocsScreen(
                 ) {
                     Text("IQ Option Account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "เชื่อมต่อบัญชี PRACTICE ผ่าน Python FastAPI Broker Connector • ไม่รองรับ REAL",
+                        "Native IQ Option PRACTICE Connector ยังไม่พร้อม • ไม่รองรับ REAL",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -260,7 +260,7 @@ fun SettingsDocsScreen(
                         ) { Text("Disconnect") }
                     }
                     Text(
-                        "คำสั่งซื้อขายจะเปิดใช้ได้เฉพาะเมื่อ Backend ยืนยันบัญชี PRACTICE และ Session แล้วเท่านั้น",
+                        "หมายเหตุ: Connector ปัจจุบันเป็นตัวจำลอง ไม่ใช่การเชื่อมต่อ Broker จริง การทดสอบ Model ให้เลือก SIMULATION เท่านั้น จนกว่า Native PRACTICE Connector จะผ่านการตรวจสอบ",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -286,7 +286,7 @@ fun SettingsDocsScreen(
                     ) {
                         Icon(Icons.Rounded.Router, contentDescription = null, tint = tradingColors.cyan)
                         Text(
-                            text = "Hybrid FastAPI Backend & Execution Mode",
+                            text = "Model Test / Local Simulation (Backend Integration)",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
