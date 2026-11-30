@@ -68,11 +68,24 @@ class AppUpdateManager(private val context: Context) {
                     channel = json.optString("channel", "stable")
                 )
                 require(info.versionCode > 0) { "versionCode ไม่ถูกต้อง" }
-                require(info.apkUrl.startsWith("https://github.com/")) { "แหล่ง APK ไม่ได้รับอนุญาต" }
+                require(info.minSupportedVersionCode > 0) { "minSupportedVersionCode ไม่ถูกต้อง" }
+                val apkUri = Uri.parse(info.apkUrl)
+                require(
+                    apkUri.scheme == "https" &&
+                        apkUri.host == "github.com" &&
+                        apkUri.path.orEmpty().startsWith(
+                            "/watcharapongpuangjamp-del/IQ_TRADING_AI21/releases/download/"
+                        )
+                ) { "แหล่ง APK ไม่ใช่ Stable Release ของ Repository ที่กำหนด" }
+                require(info.channel == "stable") { "ยอมรับเฉพาะ Stable Release เท่านั้น" }
                 require(info.sha256.matches(Regex("[a-f0-9]{64}"))) { "SHA-256 ไม่ถูกต้อง" }
                 val currentVersion = currentVersionCode()
                 if (info.versionCode <= currentVersion) {
                     UpdateCheckResult.UpToDate
+                } else if (currentVersion < info.minSupportedVersionCode) {
+                    UpdateCheckResult.Failed(
+                        "แอปเวอร์ชันนี้เก่าเกินไปสำหรับการอัปเดตอัตโนมัติ ต้องติดตั้งรุ่นรองรับก่อน"
+                    )
                 } else {
                     UpdateCheckResult.Available(info)
                 }
