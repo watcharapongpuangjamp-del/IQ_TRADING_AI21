@@ -1163,6 +1163,42 @@ class TradingEnginesUnitTest {
         assertTrue(expBinary - 1_700_000_010L >= 300L)
 
         assertEquals(listOf(1, 76), codec.candidateActiveIds("EUR/USD"))
+
+        // Contract mode controls expiry independently from the chart timeframe.
+        assertEquals(
+            60,
+            codec.requestedExpirySecondsForMode(
+                com.example.model.TradingInvestmentMode.BLITZ,
+                900
+            )
+        )
+        assertEquals(
+            900,
+            codec.requestedExpirySecondsForMode(
+                com.example.model.TradingInvestmentMode.BINARY,
+                900
+            )
+        )
+        assertEquals(
+            300,
+            codec.requestedExpirySecondsForMode(
+                com.example.model.TradingInvestmentMode.DIGITAL,
+                300
+            )
+        )
+
+        for (unsupportedBinaryExpiry in listOf(60, 300)) {
+            val rejected = runCatching {
+                codec.requestedExpirySecondsForMode(
+                    com.example.model.TradingInvestmentMode.BINARY,
+                    unsupportedBinaryExpiry
+                )
+            }.isFailure
+            assertTrue(
+                "Binary must reject ${unsupportedBinaryExpiry}s instead of silently changing expiry",
+                rejected
+            )
+        }
     }
 }
 
