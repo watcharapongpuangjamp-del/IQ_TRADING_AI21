@@ -19,6 +19,8 @@ class PracticeAccountControllerTest {
             emptyList<BrokerCandle>()
         override suspend fun submitOrder(request: BrokerOrderRequest) =
             BrokerOrderSubmission.Rejected("TEST_ONLY", "Not implemented in fake.")
+        override suspend fun getOrderStatus(brokerOrderId: String) =
+            BrokerOrderStatus.Unknown(brokerOrderId, "Test fake.")
         override suspend fun disconnect() { disconnected = true }
     }
 
