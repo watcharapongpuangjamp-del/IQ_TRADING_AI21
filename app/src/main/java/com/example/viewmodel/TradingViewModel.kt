@@ -4,6 +4,10 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.remote.BackendConnectorClient
+import com.example.data.remote.BrokerAssetDto
+import com.example.data.remote.BrokerAssetStatusDto
+import com.example.data.remote.BrokerPayoutDto
+import com.example.data.remote.BrokerTickDto
 import com.example.data.remote.IqOptionAuthOutcome
 import com.example.data.remote.IqOptionDirectClient
 import com.example.data.remote.IqOptionSettlement
@@ -121,6 +125,13 @@ data class TerminalUiState(
     val activeModelDriftStatus: DriftStatus = DriftStatus.HEALTHY,
     val activeModelDriftScore: Double = 0.0,
     val activeModelDriftNotes: String = "",
+    val cripsyAssets: List<BrokerAssetDto> = emptyList(),
+    val cripsyAssetStatus: BrokerAssetStatusDto? = null,
+    val cripsyPayout: BrokerPayoutDto? = null,
+    val cripsyTicks: List<BrokerTickDto> = emptyList(),
+    val cripsyMarketLoading: Boolean = false,
+    val cripsyMarketError: String? = null,
+    val cripsyMarketUpdatedAtMillis: Long? = null,
     val lastDriftReport: MlDriftReport? = null
 )
 
@@ -359,7 +370,7 @@ class TradingViewModel(
                                         markSavedTimestamp = true
                                     )
                                     _livePracticeSession.value = savedSession.copy(
-                                        isAuthenticated = true,
+                                        isAuthenticated = savedSession.isAuthenticated,
                                         connected = true,
                                         connectorName = "IQ Option Practice (Real)",
                                         practiceBalance = outcome.balanceInfo.amount,
@@ -407,6 +418,69 @@ class TradingViewModel(
         _snackbarMessage.value = message
     }
 
+    fun refreshCripsyMarketData() {
+        viewModelScope.launch {
+            val health = _backendHealth.value
+            if (!health.connected || !health.connectorName.contains("cripsy", ignoreCase = true)) {
+                _terminalState.update { it.copy(cripsyMarketError = "Cripsy Practice connector is not connected.") }
+                return@launch
+            }
+            val settings = integrationSettings.value
+            if (!backendClient.isValidHttpUrl(settings.backendBaseUrl)) return@launch
+            val token = credentialVault.getBackendToken()
+            val instrument = _terminalState.value.selectedInstrument
+            val expiry = _terminalState.value.selectedTimeframe.defaultExpirySec
+            _terminalState.update {
+                it.copy(
+                    cripsyMarketLoading = true,
+                    cripsyMarketError = null,
+                    cripsyAssetStatus = null,
+                    cripsyPayout = null,
+                    cripsyTicks = emptyList()
+                )
+            }
+            try {
+                val assetsResult = backendClient.fetchBrokerAssets(settings.backendBaseUrl, token)
+                val assets = assetsResult.getOrElse { throw it }
+                if (assets.isEmpty()) throw IllegalStateException("Broker returned an empty asset catalog.")
+                val selectedIsBrokerAsset = assets.any { it.symbol == instrument }
+                if (!selectedIsBrokerAsset) {
+                    _terminalState.update {
+                        it.copy(
+                            cripsyAssets = assets,
+                            cripsyMarketLoading = false,
+                            cripsyAssetStatus = null,
+                            cripsyPayout = null,
+                            cripsyTicks = emptyList(),
+                            cripsyMarketError = "Selected symbol is not in Broker catalog. Select a native symbol to load live broker data."
+                        )
+                    }
+                    return@launch
+                }
+                val status = backendClient.fetchBrokerAssetStatus(settings.backendBaseUrl, token, instrument).getOrNull()
+                val payout = backendClient.fetchBrokerPayout(settings.backendBaseUrl, token, instrument, expiry).getOrNull()
+                val ticks = backendClient.fetchBrokerTicks(settings.backendBaseUrl, token, instrument, 1.0).getOrNull().orEmpty()
+                _terminalState.update {
+                    it.copy(
+                        cripsyAssets = assets,
+                        cripsyAssetStatus = status,
+                        cripsyPayout = payout,
+                        cripsyTicks = ticks,
+                        cripsyMarketLoading = false,
+                        cripsyMarketError = null,
+                        cripsyMarketUpdatedAtMillis = System.currentTimeMillis()
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _terminalState.update {
+                    it.copy(cripsyMarketLoading = false, cripsyMarketError = error.localizedMessage ?: "Cripsy market data request failed.")
+                }
+            }
+        }
+    }
+
     fun selectInstrument(symbol: String) {
         _terminalState.update {
             it.copy(
@@ -424,6 +498,7 @@ class TradingViewModel(
             }
         }
         startMarketStream()
+        if (_backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) refreshCripsyMarketData()
     }
 
     fun selectTimeframe(timeframe: Timeframe) {
@@ -448,6 +523,7 @@ class TradingViewModel(
             }
         }
         startMarketStream()
+        if (_backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) refreshCripsyMarketData()
     }
 
     fun selectTradingInvestmentMode(mode: TradingInvestmentMode) {
@@ -583,12 +659,19 @@ class TradingViewModel(
             var candles = simEngine.generateInitialCandles(instrument, tf.defaultExpirySec, 120)
             var transport = StreamTransportMode.LOCAL_SIMULATION
             var remoteIntel: MarketIntelligenceResponseDto? = null
+            var isCripsyMarket = false
 
             if (backendClient.isValidHttpUrl(settings.backendBaseUrl)) {
                 val health = backendClient.checkHealth(settings.backendBaseUrl, token)
                 _backendHealth.value = health
                 if (health.connected) {
                     transport = StreamTransportMode.FASTAPI_REST
+                    isCripsyMarket = health.connectorName.contains("cripsy", ignoreCase = true)
+                    if (isCripsyMarket) {
+                        // Never seed a Cripsy session with generated simulation candles.
+                        candles = emptyList()
+                        refreshCripsyMarketData()
+                    }
                     if (health.connectorName.contains("cripsy", ignoreCase = true) &&
                         "REAL_TIME_BALANCE" in health.supportedCapabilities
                     ) {
@@ -618,8 +701,15 @@ class TradingViewModel(
                                 }
                             }
                     }
-                    backendClient.fetchCandleHistory(settings.backendBaseUrl, token, instrument, tf.code, 120)
-                        .getOrNull()?.takeIf { it.size >= 25 }?.let { candles = it }
+                    if (isCripsyMarket) {
+                        // Read directly from the active broker connector; do not reuse
+                        // cached history that may have originated from Simulation.
+                        backendClient.fetchCandles(settings.backendBaseUrl, token, instrument, tf.code, 120)
+                            .getOrNull()?.takeIf { it.size >= 25 }?.let { candles = it }
+                    } else {
+                        backendClient.fetchCandleHistory(settings.backendBaseUrl, token, instrument, tf.code, 120)
+                            .getOrNull()?.takeIf { it.size >= 25 }?.let { candles = it }
+                    }
                     remoteIntel = backendClient.fetchMarketIntelligence(settings.backendBaseUrl, token, instrument).getOrNull()
                     refreshMlModelsInternal(settings.backendBaseUrl, token, instrument)
                     refreshBackendExecutionState(settings.backendBaseUrl, token)
@@ -635,8 +725,19 @@ class TradingViewModel(
                 }
             }
 
-            localRepository.cacheCandles(instrument, tf.code, candles)
-            applyAnalysis(candles, transport, remoteIntel)
+            if (candles.isNotEmpty()) {
+                localRepository.cacheCandles(instrument, tf.code, candles)
+                applyAnalysis(candles, transport, remoteIntel)
+            } else {
+                _terminalState.update {
+                    it.copy(
+                        candles = emptyList(),
+                        technicalSnapshot = null,
+                        signalAnalysis = null,
+                        dataQuality = DataQualitySummary(valid = false, reason = "รอ Tick/Candle จริงจาก Cripsy Practice")
+                    )
+                }
+            }
 
             val wsUrl = backendClient.resolveWebSocketUrl(
                 baseUrl = settings.backendBaseUrl,
@@ -666,7 +767,19 @@ class TradingViewModel(
                         )
                     )
                 }
-                runLocalSimulationLoop()
+                if (isCripsyMarket) {
+                    _terminalState.update {
+                        it.copy(
+                            wsState = it.wsState.copy(
+                                marketConnected = false,
+                                lastError = "Cripsy Practice WebSocket URL is unavailable; synthetic market fallback is disabled."
+                            ),
+                            streamTransport = StreamTransportMode.FASTAPI_REST
+                        )
+                    }
+                } else {
+                    runLocalSimulationLoop()
+                }
             }
         }
     }
@@ -722,16 +835,36 @@ class TradingViewModel(
                 },
                 onTick = { tick ->
                     if (_terminalState.value.replayState?.active == true) return@connectTickStream
-                    val incoming = tick.candle?.toDomain() ?: return@connectTickStream
-                    val current = _terminalState.value.candles
-                    val updated = mergeCandleTick(current, incoming)
-                    wsTickCounter++
-                    viewModelScope.launch {
-                        val intel = if (wsTickCounter % 4 == 0 && backendClient.isValidHttpUrl(baseUrl)) {
-                            backendClient.fetchMarketIntelligence(baseUrl, token, instrument).getOrNull()
-                        } else null
-                        applyAnalysis(updated, StreamTransportMode.FASTAPI_WEBSOCKET, intel)
-                        maybeRunAutoTradeCycle()
+                    if (tick.type == "cripsy_tick") {
+                        if (tick.source != "CRIPSY_NATIVE" || tick.account_type != "PRACTICE" || tick.instrument != instrument) {
+                            return@connectTickStream
+                        }
+                        val nativeTick = tick.tick ?: return@connectTickStream
+                        val updated = mergeNativeTick(
+                            existing = _terminalState.value.candles,
+                            price = nativeTick.price,
+                            atMillis = nativeTick.at_ms,
+                            timeframeSeconds = tf.defaultExpirySec
+                        )
+                        _terminalState.update {
+                            it.copy(cripsyTicks = (it.cripsyTicks + nativeTick).takeLast(100))
+                        }
+                        viewModelScope.launch {
+                            applyAnalysis(updated, StreamTransportMode.FASTAPI_WEBSOCKET, null)
+                            _livePracticeSession.update { session -> session?.copy(marketPrice = nativeTick.price) }
+                        }
+                    } else {
+                        val incoming = tick.candle?.toDomain() ?: return@connectTickStream
+                        val current = _terminalState.value.candles
+                        val updated = mergeCandleTick(current, incoming)
+                        wsTickCounter++
+                        viewModelScope.launch {
+                            val intel = if (wsTickCounter % 4 == 0 && backendClient.isValidHttpUrl(baseUrl)) {
+                                backendClient.fetchMarketIntelligence(baseUrl, token, instrument).getOrNull()
+                            } else null
+                            applyAnalysis(updated, StreamTransportMode.FASTAPI_WEBSOCKET, intel)
+                            maybeRunAutoTradeCycle()
+                        }
                     }
                 },
                 onFailure = { reason ->
@@ -816,8 +949,24 @@ class TradingViewModel(
             }
         }
 
-        // Graceful fallback to local simulation if WebSocket stays down
+        // Never replace a failed Cripsy live feed with synthetic simulation candles.
         backendClient.disconnectTickStream()
+        if (_backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
+            _terminalState.update {
+                it.copy(
+                    streamTransport = StreamTransportMode.FASTAPI_REST,
+                    wsState = it.wsState.copy(
+                        marketConnected = false,
+                        signalConnected = false,
+                        systemConnected = false,
+                        isFallbackPolling = false,
+                        lastError = "Cripsy native Tick Stream disconnected; synthetic fallback is disabled."
+                    )
+                )
+            }
+            return
+        }
+        // Non-Cripsy connectors retain the existing local simulation fallback.
         _terminalState.update {
             it.copy(
                 streamTransport = StreamTransportMode.LOCAL_SIMULATION,
@@ -849,6 +998,7 @@ class TradingViewModel(
 
     private suspend fun maybeRunAutoTradeCycle() {
         autoCycleCounter++
+        if (_backendHealth.value.connected && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) return
         val activePolicy = currentRiskPolicy()
         val term = _terminalState.value
         val latestSignal = term.signalAnalysis
@@ -866,6 +1016,36 @@ class TradingViewModel(
             lastAutoTradeCandleTs = latestCandleTs
             runTradePipeline(forcedDirection = null, isAuto = true)
         }
+    }
+
+    private fun mergeNativeTick(
+        existing: List<Candle>,
+        price: Double,
+        atMillis: Long,
+        timeframeSeconds: Int
+    ): List<Candle> {
+        if (!price.isFinite() || price <= 0.0 || atMillis <= 0L || timeframeSeconds <= 0) return existing
+        val bucketSize = timeframeSeconds.toLong() * 1000L
+        val bucket = (atMillis / bucketSize) * bucketSize
+        val last = existing.lastOrNull()
+        if (last == null || bucket > last.timestampMillis) {
+            return (existing + Candle(
+                timestampMillis = bucket,
+                open = price,
+                high = price,
+                low = price,
+                close = price,
+                volume = 1.0
+            )).takeLast(120)
+        }
+        if (bucket < last.timestampMillis) return existing
+        val updated = last.copy(
+            high = maxOf(last.high, price),
+            low = minOf(last.low, price),
+            close = price,
+            volume = last.volume + 1.0
+        )
+        return existing.dropLast(1) + updated
     }
 
     private fun mergeCandleTick(existing: List<Candle>, incoming: Candle): List<Candle> {
@@ -1095,6 +1275,10 @@ class TradingViewModel(
 
     private suspend fun runTradePipeline(forcedDirection: TradeDirection?, isAuto: Boolean) {
         if (_terminalState.value.isOrderInFlight) return
+        if (_backendHealth.value.connected && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
+            finishPipeline(ExecutionStage.IDLE, "Cripsy Practice Market Terminal เป็นโหมด READ-ONLY — ปิดการส่งคำสั่งทุกชนิด")
+            return
+        }
         _terminalState.update { it.copy(isOrderInFlight = true, executionStage = ExecutionStage.MARKET_DATA) }
 
         try {
@@ -1930,6 +2114,10 @@ class TradingViewModel(
     fun toggleAutoTrade(enabled: Boolean) {
         viewModelScope.launch {
             val policy = currentRiskPolicy()
+            if (enabled && _backendHealth.value.connected && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
+                _snackbarMessage.value = "Cripsy Practice เชื่อมต่อแบบ READ-ONLY — ไม่อนุญาตเปิด Auto Trade"
+                return@launch
+            }
             if (enabled && policy.emergencyStopped) {
                 _snackbarMessage.value = "กรุณาปลดล็อก Emergency Stop ก่อนเปิด Auto-Trade"
                 return@launch

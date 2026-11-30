@@ -130,6 +130,94 @@ class CripsyPracticeConnector(BrokerConnector):
             raise ConnectionError("Cripsy Practice session is not connected.")
         return self._client
 
+    async def get_assets(self) -> List[Dict[str, Any]]:
+        await self.get_balance_snapshot()
+        client = self._require_client()
+        raw = await asyncio.to_thread(client.assets)
+        if not isinstance(raw, list):
+            raise ValueError("Cripsy returned an invalid asset catalog.")
+        assets: List[Dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                raise ValueError("Cripsy returned a malformed asset entry.")
+            symbol = str(item.get("symbol", "")).strip()
+            name = str(item.get("name", "")).strip()
+            status = str(item.get("status", "")).split(".")[-1]
+            if not symbol or not name or status not in {"Open", "Closed", "Suspended"}:
+                continue
+            payout = item.get("payout_percent")
+            if payout is not None:
+                payout = self._finite_number(payout, "asset.payout_percent")
+                if not 0.0 <= payout <= 100.0:
+                    raise ValueError("Cripsy returned an invalid asset payout.")
+            assets.append({
+                "symbol": symbol,
+                "name": name,
+                "class": str(item.get("class", "")).split(".")[-1],
+                "opcode": int(item.get("opcode", 0)),
+                "status": status,
+                "payout_percent": payout,
+                "sector": item.get("sector"),
+                "schedule": item.get("schedule"),
+                "extras": item.get("extras"),
+            })
+        return assets
+
+    async def get_asset_status(self, instrument: str) -> str:
+        await self.get_balance_snapshot()
+        client = self._require_client()
+        status_value = await asyncio.to_thread(client.asset_status, instrument)
+        status_text = str(status_value).split(".")[-1]
+        if status_text not in {"Open", "Closed", "Suspended"}:
+            raise ValueError("Cripsy returned an unknown market status.")
+        return status_text
+
+    async def get_payout(self, instrument: str, expiration_seconds: int) -> Dict[str, Any]:
+        await self.get_balance_snapshot()
+        client = self._require_client()
+        if not 1 <= int(expiration_seconds) <= 86400:
+            raise ValueError("Payout expiration must be between 1 and 86400 seconds.")
+        raw = await asyncio.to_thread(client.payout, instrument, int(expiration_seconds))
+        if not isinstance(raw, dict):
+            raise ValueError("Cripsy returned an invalid payout payload.")
+        symbol = str(raw.get("symbol", "")).strip()
+        seconds = int(raw.get("expiration_seconds", 0))
+        profit = self._finite_number(raw.get("profit_percent"), "payout.profit_percent")
+        if symbol != instrument or seconds != int(expiration_seconds) or not 0.0 <= profit <= 100.0:
+            raise ValueError("Cripsy returned inconsistent payout metadata.")
+        return {
+            "symbol": symbol,
+            "expiration_seconds": seconds,
+            "profit_percent": profit,
+            "is_spot": bool(raw.get("is_spot", False)),
+            "strike": raw.get("strike"),
+            "closed": bool(raw.get("closed", False)),
+        }
+
+    async def get_ticks(self, instrument: str, seconds: float = 2.0) -> List[Dict[str, Any]]:
+        await self.get_balance_snapshot()
+        client = self._require_client()
+        duration = float(seconds)
+        if not math.isfinite(duration) or not 0.1 <= duration <= 5.0:
+            raise ValueError("Tick capture duration must be between 0.1 and 5 seconds.")
+        raw = await asyncio.to_thread(client.ticks, instrument, seconds=duration)
+        if not isinstance(raw, list):
+            raise ValueError("Cripsy returned an invalid tick stream payload.")
+        ticks: List[Dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                raise ValueError("Cripsy returned a malformed tick.")
+            price = self._finite_number(item.get("price"), "tick.price")
+            at_ms = int(item.get("at_ms", 0))
+            bid = item.get("bid")
+            ask = item.get("ask")
+            bid = self._finite_number(bid, "tick.bid") if bid is not None else None
+            ask = self._finite_number(ask, "tick.ask") if ask is not None else None
+            if price <= 0 or at_ms <= 0 or (bid is not None and bid <= 0) or (ask is not None and ask <= 0):
+                raise ValueError("Cripsy returned invalid tick values.")
+            ticks.append({"price": price, "bid": bid, "ask": ask, "at_ms": at_ms})
+        return ticks
+
     async def get_market_data(self, instrument: str) -> Dict[str, float]:
         # Cripsy exposes ticks, but the published Python surface does not
         # document a bid/ask quote contract. Do not fabricate a spread by
@@ -139,6 +227,7 @@ class CripsyPracticeConnector(BrokerConnector):
         )
 
     async def get_candles(self, instrument: str, timeframe: str, limit: int = 80) -> List[Dict[str, float]]:
+        await self.get_balance_snapshot()
         client = self._require_client()
         if timeframe not in self._INTERVALS:
             raise ValueError(f"Unsupported timeframe: {timeframe}")

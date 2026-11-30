@@ -53,6 +53,29 @@ interface FastApiTradingApi {
         @Header("Authorization") authHeader: String?
     ): Response<PracticeBalanceDto>
 
+    @GET("api/v1/market/assets")
+    suspend fun getBrokerAssets(@Header("Authorization") authHeader: String?): Response<List<BrokerAssetDto>>
+
+    @GET("api/v1/market/assets/{instrument}/status")
+    suspend fun getBrokerAssetStatus(
+        @Header("Authorization") authHeader: String?,
+        @Path("instrument") instrument: String
+    ): Response<BrokerAssetStatusDto>
+
+    @GET("api/v1/market/payout")
+    suspend fun getBrokerPayout(
+        @Header("Authorization") authHeader: String?,
+        @Query("instrument") instrument: String,
+        @Query("expiration_seconds") expirationSeconds: Int
+    ): Response<BrokerPayoutDto>
+
+    @GET("api/v1/market/ticks")
+    suspend fun getBrokerTicks(
+        @Header("Authorization") authHeader: String?,
+        @Query("instrument") instrument: String,
+        @Query("seconds") seconds: Double = 1.0
+    ): Response<List<BrokerTickDto>>
+
     @GET("api/v1/candles")
     suspend fun getCandles(
         @Header("Authorization") authHeader: String?,
@@ -526,6 +549,30 @@ class BackendConnectorClient {
                 statusMessage = "ไม่สามารถติดต่อ FastAPI: $safeError"
             )
         }
+    }
+
+    suspend fun fetchBrokerAssets(baseUrl: String, bearerToken: String?): Result<List<BrokerAssetDto>> = safeCall {
+        val response = buildApi(baseUrl).getBrokerAssets(buildAuthHeader(baseUrl, bearerToken))
+        if (response.isSuccessful && response.body() != null) response.body()!!
+        else throw IllegalStateException("Broker asset catalog HTTP ${response.code()}")
+    }
+
+    suspend fun fetchBrokerAssetStatus(baseUrl: String, bearerToken: String?, instrument: String): Result<BrokerAssetStatusDto> = safeCall {
+        val response = buildApi(baseUrl).getBrokerAssetStatus(buildAuthHeader(baseUrl, bearerToken), instrument)
+        if (response.isSuccessful && response.body() != null) response.body()!!
+        else throw IllegalStateException("Broker asset status HTTP ${response.code()}")
+    }
+
+    suspend fun fetchBrokerPayout(baseUrl: String, bearerToken: String?, instrument: String, expirationSeconds: Int): Result<BrokerPayoutDto> = safeCall {
+        val response = buildApi(baseUrl).getBrokerPayout(buildAuthHeader(baseUrl, bearerToken), instrument, expirationSeconds)
+        if (response.isSuccessful && response.body() != null) response.body()!!
+        else throw IllegalStateException("Broker payout HTTP ${response.code()}")
+    }
+
+    suspend fun fetchBrokerTicks(baseUrl: String, bearerToken: String?, instrument: String, seconds: Double = 1.0): Result<List<BrokerTickDto>> = safeCall {
+        val response = buildApi(baseUrl).getBrokerTicks(buildAuthHeader(baseUrl, bearerToken), instrument, seconds)
+        if (response.isSuccessful && response.body() != null) response.body()!!
+        else throw IllegalStateException("Broker tick stream HTTP ${response.code()}")
     }
 
     suspend fun fetchPracticeBalance(

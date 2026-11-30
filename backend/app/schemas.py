@@ -40,6 +40,39 @@ class PracticeBalanceResponse(BaseModel):
     source: str
 
 
+class BrokerAssetSchema(BaseModel):
+    symbol: str
+    name: str
+    asset_class: str = Field(alias="class")
+    opcode: int = Field(..., ge=0)
+    status: str
+    payout_percent: Optional[float] = Field(default=None, ge=0, le=100)
+    sector: Optional[str] = None
+    schedule: Optional[List[dict]] = None
+    extras: Optional[dict] = None
+
+
+class BrokerAssetStatusSchema(BaseModel):
+    symbol: str
+    status: str
+
+
+class BrokerPayoutSchema(BaseModel):
+    symbol: str
+    expiration_seconds: int = Field(..., gt=0)
+    profit_percent: float = Field(..., ge=0, le=100)
+    is_spot: bool
+    strike: Optional[float] = None
+    closed: bool
+
+
+class BrokerTickSchema(BaseModel):
+    price: float = Field(..., gt=0)
+    bid: Optional[float] = Field(default=None, gt=0)
+    ask: Optional[float] = Field(default=None, gt=0)
+    at_ms: int = Field(..., gt=0)
+
+
 class CandleSchema(BaseModel):
     timestamp: int = Field(..., gt=0)
     open: float = Field(..., gt=0)

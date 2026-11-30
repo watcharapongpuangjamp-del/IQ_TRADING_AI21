@@ -46,6 +46,10 @@ from app.models import ModelRegistryModel, OrderRecordModel, RiskPolicyModel, Tr
 from app.repositories.historical_candles import HistoricalCandleRepository
 from app.schemas import (
     BacktestRunRequest,
+    BrokerAssetSchema,
+    BrokerAssetStatusSchema,
+    BrokerPayoutSchema,
+    BrokerTickSchema,
     BacktestRunResponse,
     BrokerDryRunRequest,
     BrokerDryRunResponse,
@@ -216,6 +220,88 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
         except (TypeError, ValueError, KeyError) as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cripsy returned invalid Practice balance metadata.") from exc
+
+    def require_cripsy_market_connector() -> CripsyPracticeConnector:
+        if not isinstance(connector, CripsyPracticeConnector):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Broker market catalog is only available for the Cripsy native connector.",
+            )
+        if not connector.connected:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Cripsy Practice session is disconnected.")
+        return connector
+
+    @application.get(
+        "/api/v1/market/assets",
+        response_model=List[BrokerAssetSchema],
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data"],
+    )
+    async def get_broker_assets() -> List[BrokerAssetSchema]:
+        active = require_cripsy_market_connector()
+        try:
+            return [BrokerAssetSchema(**item) for item in await active.get_assets()]
+        except (ConnectionError, PermissionError) as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cripsy asset catalog request failed or returned invalid data.") from exc
+
+    @application.get(
+        "/api/v1/market/assets/{instrument}/status",
+        response_model=BrokerAssetStatusSchema,
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data"],
+    )
+    async def get_broker_asset_status(instrument: str) -> BrokerAssetStatusSchema:
+        if not INSTRUMENT_PATTERN.match(instrument):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid instrument format.")
+        active = require_cripsy_market_connector()
+        try:
+            return BrokerAssetStatusSchema(symbol=instrument, status=await active.get_asset_status(instrument))
+        except (ConnectionError, PermissionError) as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cripsy asset status request failed.") from exc
+
+    @application.get(
+        "/api/v1/market/payout",
+        response_model=BrokerPayoutSchema,
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data"],
+    )
+    async def get_broker_payout(
+        instrument: str = Query(..., min_length=3, max_length=20),
+        expiration_seconds: int = Query(default=60, ge=1, le=86400),
+    ) -> BrokerPayoutSchema:
+        if not INSTRUMENT_PATTERN.match(instrument):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid instrument format.")
+        active = require_cripsy_market_connector()
+        try:
+            return BrokerPayoutSchema(**await active.get_payout(instrument, expiration_seconds))
+        except (ConnectionError, PermissionError) as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cripsy payout is unavailable for this asset/expiry.") from exc
+
+    @application.get(
+        "/api/v1/market/ticks",
+        response_model=List[BrokerTickSchema],
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data"],
+    )
+    async def get_broker_ticks(
+        instrument: str = Query(..., min_length=3, max_length=20),
+        seconds: float = Query(default=2.0, ge=0.1, le=5.0),
+    ) -> List[BrokerTickSchema]:
+        if not INSTRUMENT_PATTERN.match(instrument):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid instrument format.")
+        active = require_cripsy_market_connector()
+        try:
+            return [BrokerTickSchema(**item) for item in await active.get_ticks(instrument, seconds)]
+        except (ConnectionError, PermissionError) as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cripsy tick stream request failed.") from exc
 
     @application.get(
         "/api/v1/candles",
@@ -1331,6 +1417,63 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         if not INSTRUMENT_PATTERN.match(instrument) or not TIMEFRAME_PATTERN.match(timeframe):
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
+
+        if isinstance(connector, CripsyPracticeConnector):
+            try:
+                await connector.get_balance_snapshot()
+                assets = await connector.get_assets()
+                selected = next((item for item in assets if item["symbol"] == instrument), None)
+                if selected is None or selected["status"] != "Open":
+                    await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                    return
+            except Exception:
+                await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
+                return
+
+            await websocket.accept()
+            last_tick_at = 0
+            last_tick_key = None
+            last_heartbeat = asyncio.get_running_loop().time()
+            try:
+                while True:
+                    # Cripsy ticks are collected in short bounded windows. Each returned
+                    # native tick is forwarded unchanged; no candle or payout is fabricated.
+                    ticks = await connector.get_ticks(instrument=instrument, seconds=0.5)
+                    sent_any = False
+                    for tick in ticks:
+                        tick_at = int(tick["at_ms"])
+                        tick_key = (tick_at, tick["price"], tick.get("bid"), tick.get("ask"))
+                        if tick_at < last_tick_at or tick_key == last_tick_key:
+                            continue
+                        await websocket.send_json({
+                            "type": "cripsy_tick",
+                            "source": "CRIPSY_NATIVE",
+                            "account_type": "PRACTICE",
+                            "instrument": instrument,
+                            "tick": tick,
+                        })
+                        last_tick_at = tick_at
+                        last_tick_key = tick_key
+                        sent_any = True
+                    now = asyncio.get_running_loop().time()
+                    if now - last_heartbeat >= 10.0:
+                        await websocket.send_json({
+                            "type": "cripsy_heartbeat",
+                            "source": "CRIPSY_NATIVE",
+                            "account_type": "PRACTICE",
+                            "instrument": instrument,
+                        })
+                        last_heartbeat = now
+                    if not sent_any:
+                        await asyncio.sleep(0.1)
+            except WebSocketDisconnect:
+                return
+            except (ConnectionError, PermissionError):
+                await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Practice session unavailable")
+                return
+            except Exception:
+                await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Native market stream failed")
+                return
 
         await websocket.accept()
         try:

@@ -57,6 +57,38 @@ data class PracticeBalanceDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class BrokerAssetDto(
+    val symbol: String,
+    val name: String,
+    @com.squareup.moshi.Json(name = "class") val asset_class: String,
+    val opcode: Int,
+    val status: String,
+    val payout_percent: Double? = null,
+    val sector: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class BrokerAssetStatusDto(val symbol: String, val status: String)
+
+@JsonClass(generateAdapter = true)
+data class BrokerPayoutDto(
+    val symbol: String,
+    val expiration_seconds: Int,
+    val profit_percent: Double,
+    val is_spot: Boolean,
+    val strike: Double? = null,
+    val closed: Boolean
+)
+
+@JsonClass(generateAdapter = true)
+data class BrokerTickDto(
+    val price: Double,
+    val bid: Double? = null,
+    val ask: Double? = null,
+    val at_ms: Long
+)
+
+@JsonClass(generateAdapter = true)
 data class CandleDto(
     val timestamp: Long,
     val open: Double,
@@ -78,10 +110,13 @@ data class CandleDto(
 @JsonClass(generateAdapter = true)
 data class WebSocketTickDto(
     val type: String = "tick",
+    val source: String? = null,
+    val account_type: String? = null,
     val instrument: String = "EUR/USD",
     val timeframe: String = "1m",
-    val payout_rate: Double = 0.85,
-    val candle: CandleDto? = null
+    val payout_rate: Double? = null,
+    val candle: CandleDto? = null,
+    val tick: BrokerTickDto? = null
 )
 
 @JsonClass(generateAdapter = true)
