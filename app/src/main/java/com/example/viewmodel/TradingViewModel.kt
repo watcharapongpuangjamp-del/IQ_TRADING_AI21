@@ -572,14 +572,8 @@ class TradingViewModel(
         viewModelScope.launch {
             val current = activeStrategy()
             val binaryContractExpiry = IqOptionProtocolCodec.BINARY_CONTRACT_EXPIRY_SECONDS
-            if (current.timeframe != timeframe.code || current.expirySeconds != binaryContractExpiry) {
-                localRepository.saveStrategy(
-                    current.copy(
-                        timeframe = timeframe.code,
-                        // Persist chart timeframe separately from the Binary contract expiry.
-                        expirySeconds = binaryContractExpiry
-                    )
-                )
+            if (current.timeframe != timeframe.code) {
+                localRepository.saveStrategy(current.copy(timeframe = timeframe.code))
             }
         }
         startMarketStream()
@@ -595,9 +589,8 @@ class TradingViewModel(
         _terminalState.update { it.copy(tradingInvestmentMode = TradingInvestmentMode.BINARY) }
         viewModelScope.launch {
             val current = activeStrategy()
-            localRepository.saveStrategy(
-                current.copy(expirySeconds = IqOptionProtocolCodec.BINARY_CONTRACT_EXPIRY_SECONDS)
-            )
+            // Investment mode changes must not overwrite the user-configured Duration.
+            localRepository.saveStrategy(current)
         }
     }
 
@@ -1432,7 +1425,7 @@ class TradingViewModel(
             // Phase C1 Classic Binary executor has one verified broker duration (900s).
             // Short Turbo durations remain blocked until their executor/settlement path is verified.
             val analysisTimeframe = _terminalState.value.selectedTimeframe
-            val preferredDurationSeconds = analysisTimeframe.defaultExpirySec
+            val preferredDurationSeconds = strategy.expirySeconds
             val executionExpirySeconds = IqOptionProtocolCodec.selectDurationSeconds(
                 mode = investmentMode,
                 preferredDurationSeconds = preferredDurationSeconds,
@@ -3482,7 +3475,7 @@ class TradingViewModel(
         return base.copy(
             instrument = term.selectedInstrument,
             timeframe = term.selectedTimeframe.code,
-            expirySeconds = IqOptionProtocolCodec.BINARY_CONTRACT_EXPIRY_SECONDS
+            expirySeconds = base.expirySeconds
         )
     }
 
