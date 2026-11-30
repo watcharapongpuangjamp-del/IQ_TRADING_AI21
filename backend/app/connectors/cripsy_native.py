@@ -322,7 +322,16 @@ class CripsyPracticeConnector(BrokerConnector):
 
         candles = await self.get_candles(instrument, "1m", 25)
         entry_price = self._finite_number(candles[-1]["close"], "entry_price")
-        # Revalidate account type immediately before the irreversible broker call.
+        # The catalog can be stale. Recheck the live broker market status just
+        # before submission so a market closure/suspension cannot pass on cache.
+        market_status = await self.get_asset_status(instrument)
+        if market_status != "Open":
+            raise PermissionError(
+                f"Broker market status is {market_status}; order submission blocked."
+            )
+
+        # Revalidate account type and available balance immediately before the
+        # irreversible broker call.
         snapshot = await self.get_balance_snapshot()
         if snapshot["account_type"] != "PRACTICE":
             raise PermissionError("Active account is not confirmed as Practice; order blocked.")
