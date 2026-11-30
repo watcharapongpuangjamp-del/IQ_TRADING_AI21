@@ -96,9 +96,16 @@ fun TerminalScreen(
     selectableMlModels: List<SelectableMlModel> = LocalMlModelEngine.BUILTIN_MODELS,
     selectedMlModelId: String = LocalMlModelEngine.MODEL_XGB_ENSEMBLE,
     onSelectMlModel: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backendConnectorName: String = "",
+    backendCapabilities: List<String> = emptyList()
 ) {
     val tradingColors = LocalTradingColors.current
+    val isCripsyConnector = backendConnected && backendConnectorName.contains("cripsy", ignoreCase = true)
+    val hasOrderCapability = backendCapabilities.any {
+        it in setOf("DEMO_ORDERS", "PAPER_ORDERS", "LIVE_ORDERS")
+    }
+    val isCripsyReadOnly = isCripsyConnector && !hasOrderCapability
     val mode = ExecutionMode.safeValueOf(userProfile?.executionMode)
     val balance = userProfile?.simulationBalance ?: 10000.0
     val instrumentSpec = SUPPORTED_INSTRUMENTS.firstOrNull { it.symbol == terminalState.selectedInstrument }
@@ -239,6 +246,41 @@ fun TerminalScreen(
             }
         }
 
+        // Cripsy Phase A exposes only Practice session, balance and historical candles.
+        if (isCripsyReadOnly) {
+            item {
+                Surface(
+                    color = tradingColors.warningContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, tradingColors.warning.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth().testTag("cripsy_read_only_capability_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "CRIPSY API • PRACTICE READ-ONLY",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tradingColors.warning
+                        )
+                        Text(
+                            text = "เชื่อมต่อเพื่ออ่านยอดคงเหลือและแท่งเทียนได้เท่านั้น ขณะนี้ยังไม่เปิดใช้รายการสินทรัพย์จาก Broker, Tick Stream, Payout และการส่งคำสั่งซื้อขาย",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "ปุ่ม CALL / PUT, Auto Trade และโหมดส่งคำสั่งถูกปิดไว้ใน Phase A",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tradingColors.warning
+                        )
+                    }
+                }
+            }
+        }
+
         // 1a. Unresolved Order Reconciliation Guard Banner
         if (terminalState.unresolvedOrdersCount > 0) {
             item {
@@ -372,6 +414,7 @@ fun TerminalScreen(
                         val selected = mode == terminalState.tradingInvestmentMode
                         FilterChip(
                             selected = selected,
+                            enabled = !isCripsyReadOnly,
                             onClick = { onSelectTradingInvestmentMode(mode) },
                             label = { Text(mode.labelTh, style = MaterialTheme.typography.labelSmall) },
                             colors = FilterChipDefaults.filterChipColors(
@@ -388,6 +431,14 @@ fun TerminalScreen(
         // 2. Instrument & Timeframe Selector
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isCripsyReadOnly) {
+                    Text(
+                        text = "สินทรัพย์ที่เลือก: ${terminalState.selectedInstrument} • รายการนี้ยังไม่ใช่ Asset Catalog จาก Broker",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tradingColors.warning,
+                        modifier = Modifier.testTag("cripsy_fixed_instrument_label")
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -398,10 +449,11 @@ fun TerminalScreen(
                         val selected = spec.symbol == terminalState.selectedInstrument
                         FilterChip(
                             selected = selected,
+                            enabled = !isCripsyReadOnly,
                             onClick = { onSelectInstrument(spec.symbol) },
                             label = {
                                 Text(
-                                    text = "${spec.symbol} (${(spec.payoutRate * 100).toInt()}%)",
+                                    text = if (isCripsyReadOnly) spec.symbol else "${spec.symbol} (${(spec.payoutRate * 100).toInt()}%)",
                                     style = MaterialTheme.typography.labelMedium
                                 )
                             },
@@ -787,6 +839,7 @@ fun TerminalScreen(
 
                         Switch(
                             checked = riskPolicy.autoTradeEnabled,
+                            enabled = !isCripsyReadOnly,
                             onCheckedChange = { checked ->
                                 if (checked) {
                                     showAutoTradeWarningDialog = true
@@ -874,7 +927,7 @@ fun TerminalScreen(
                     ) {
                         Button(
                             onClick = { onManualTrade(TradeDirection.CALL) },
-                            enabled = !terminalState.isOrderInFlight && !riskPolicy.emergencyStopped,
+                            enabled = !isCripsyReadOnly && !terminalState.isOrderInFlight && !riskPolicy.emergencyStopped,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = tradingColors.bullish,
                                 contentColor = tradingColors.surfaceCanvas
@@ -892,7 +945,7 @@ fun TerminalScreen(
 
                         Button(
                             onClick = { onManualTrade(TradeDirection.PUT) },
-                            enabled = !terminalState.isOrderInFlight && !riskPolicy.emergencyStopped,
+                            enabled = !isCripsyReadOnly && !terminalState.isOrderInFlight && !riskPolicy.emergencyStopped,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = tradingColors.bearish,
                                 contentColor = MaterialTheme.colorScheme.onError
@@ -911,7 +964,7 @@ fun TerminalScreen(
 
                     OutlinedButton(
                         onClick = { onManualTrade(null) },
-                        enabled = !terminalState.isOrderInFlight && !riskPolicy.emergencyStopped,
+                        enabled = !isCripsyReadOnly && !terminalState.isOrderInFlight && !riskPolicy.emergencyStopped,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, tradingColors.cyan.copy(alpha = 0.6f)),
                         modifier = Modifier
