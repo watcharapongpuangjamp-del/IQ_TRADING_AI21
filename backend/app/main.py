@@ -15,7 +15,6 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.connectors.http_broker import HttpBrokerConnector
 from app.connectors.cripsy_native import CripsyPracticeConnector
-from app.connectors.cripsy_native import CripsyPracticeConnector
 from app.connectors.iqoption_broker import (
     IQOptionAuthError,
     IQOptionBrokerConnector,
