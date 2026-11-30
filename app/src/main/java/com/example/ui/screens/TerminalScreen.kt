@@ -456,48 +456,30 @@ fun TerminalScreen(
             }
         }
 
-        // 1.8. Trading Investment Mode Selector (Blitz, Binary, Digital, Futures)
+        // Phase C1: Binary-only contract selector. Other products are intentionally deferred.
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "โหมดการลงทุน: ${terminalState.tradingInvestmentMode.labelTh}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = tradingColors.cyan,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = terminalState.tradingInvestmentMode.description,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TradingInvestmentMode.entries.forEach { mode ->
-                        val selected = mode == terminalState.tradingInvestmentMode
-                        FilterChip(
-                            selected = selected,
-                            enabled = !isCripsyReadOnly,
-                            onClick = { onSelectTradingInvestmentMode(mode) },
-                            label = { Text(mode.labelTh, style = MaterialTheme.typography.labelSmall) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = tradingColors.warningContainer,
-                                selectedLabelColor = tradingColors.warning
-                            ),
-                            modifier = Modifier.testTag("mode_${mode.code}")
-                        )
-                    }
-                }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("binary_only_contract_panel"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "ประเภทสัญญา: Classic Binary",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = tradingColors.cyan,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "เวลาสัญญา: 15 นาที (900 วินาที) • แยกจาก Timeframe กราฟ 1m / 5m / 15m",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Blitz / Digital / Futures ปิดไว้ก่อน จะเปิดเมื่อพัฒนาและทดสอบแยกเสร็จ",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tradingColors.warning
+                )
             }
         }
 
