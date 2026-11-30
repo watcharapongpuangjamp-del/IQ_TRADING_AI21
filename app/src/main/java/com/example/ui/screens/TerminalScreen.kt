@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -41,7 +42,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,6 +103,38 @@ fun TerminalScreen(
         ?: SUPPORTED_INSTRUMENTS.first()
     val activeSelectedMlModel = selectableMlModels.firstOrNull { it.modelId == selectedMlModelId || it.isSelected }
         ?: LocalMlModelEngine.BUILTIN_MODELS.first()
+
+    var showAutoTradeWarningDialog by remember { mutableStateOf(false) }
+
+    if (showAutoTradeWarningDialog) {
+        AlertDialog(
+            onDismissRequest = { showAutoTradeWarningDialog = false },
+            title = { Text("ยืนยันเปิดใช้งาน Auto-Trading (SIMULATION)") },
+            text = { Text("ระบบจะทำการเทรดอัตโนมัติเฉพาะในบัญชี Practice (SIMULATION) เท่านั้น โดยอิงตามสัญญาณ ML และผ่านการตรวจสอบ Risk Guard อย่างเคร่งครัด ต้องการเปิดใช้งานหรือไม่?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAutoTradeWarningDialog = false
+                        onToggleAutoTrade(true)
+                    },
+                    modifier = Modifier.testTag("confirm_auto_trade_button")
+                ) {
+                    Text("ยืนยันเปิดใช้งาน", color = tradingColors.bullish, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showAutoTradeWarningDialog = false },
+                    modifier = Modifier.testTag("dismiss_auto_trade_button")
+                ) {
+                    Text("ยกเลิก", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            containerColor = tradingColors.surfaceElevated,
+            textContentColor = MaterialTheme.colorScheme.onSurface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface
+        )
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -703,7 +741,13 @@ fun TerminalScreen(
 
                         Switch(
                             checked = riskPolicy.autoTradeEnabled,
-                            onCheckedChange = onToggleAutoTrade,
+                            onCheckedChange = { checked ->
+                                if (checked) {
+                                    showAutoTradeWarningDialog = true
+                                } else {
+                                    onToggleAutoTrade(false)
+                                }
+                            },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = tradingColors.surfaceCanvas,
                                 checkedTrackColor = tradingColors.bullish
