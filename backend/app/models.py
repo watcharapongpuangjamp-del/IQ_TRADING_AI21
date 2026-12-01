@@ -157,3 +157,23 @@ class HistoryMappingEvidenceModel(Base):
     approved: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     source_version: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class HistoryReconciliationAuditModel(Base):
+    """Append-only local audit record for one broker-history reconciliation result."""
+
+    __tablename__ = "history_reconciliation_audits"
+
+    audit_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    batch_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    result_sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    local_order_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    broker_order_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    status: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
+    identity_matched: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    instrument_matched: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expiry_matched: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    learning_eligible: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    reason: Mapped[str] = mapped_column(String(512), nullable=False)
+    evidence_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
