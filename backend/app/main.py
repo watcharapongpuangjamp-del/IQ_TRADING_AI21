@@ -753,12 +753,19 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         if instrument and not INSTRUMENT_PATTERN.match(instrument):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid instrument format.")
         require_cripsy_market_connector()
-        from app.models import HistoryMappingEvidenceModel, PracticeHistorySyncJobModel
+        from app.models import HistoryMappingEvidenceModel, PracticeHistorySyncJobModel, PracticeHistorySyncQueueLockModel
         evidence = db.get(HistoryMappingEvidenceModel, evidence_id)
         if evidence is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mapping evidence snapshot not found.")
         if not evidence.approved:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mapping evidence is not approved.")
+        # Acquire the singleton SQLite write mutex before checking and inserting.
+        # This serializes concurrent enqueue requests across API worker processes.
+        db.execute(
+            update(PracticeHistorySyncQueueLockModel)
+            .where(PracticeHistorySyncQueueLockModel.id == 1)
+            .values(lock_version=PracticeHistorySyncQueueLockModel.lock_version + 1)
+        )
         # An all-instrument job overlaps every instrument-specific job.
         overlap = (
             PracticeHistorySyncJobModel.instrument_filter.is_(None)
