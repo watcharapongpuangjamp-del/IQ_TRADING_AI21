@@ -73,3 +73,15 @@ Export endpoint:
 - `GET /api/v1/market/closed-position-history/captures/{capture_id}/export?format=csv`
 
 JSON export preserves the original records and schema profile. CSV export uses observed top-level object keys and serializes nested objects/arrays as JSON cells; non-object records are placed in a `raw_record_json` column. Exports are authenticated and read-only. No data is normalized, edited, or sent to the broker.
+
+
+## C3.13 — Automated Practice History Reconciliation Inspector
+
+- Added `history_reconciliation_inspector.py` to consume a stored Practice capture and a selected local mapping-evidence snapshot.
+- Mapping is accepted only when the snapshot is approved and the evidence-backed review gate confirms every mapped path against the capture's observed schema profile.
+- Reconciliation considers only local orders explicitly marked `PRACTICE`; LIVE-mode orders are excluded.
+- New authenticated endpoint: `POST /api/v1/market/closed-position-history/captures/{capture_id}/reconcile?evidence_id={evidence_id}`.
+- Results are persisted to the local reconciliation audit repository. The endpoint does not update, settle, cancel, or resubmit orders and does not contact the broker.
+- The report always returns `learning_eligible=false`. Structural validation and mapping review do not prove the broker's field semantics; evidence provenance still requires independent operator verification.
+- If the mapping snapshot is missing, unapproved, malformed, or fails review, the run is blocked without producing reconciliation rows.
+- Tests added for missing evidence, unapproved evidence, exact identity/instrument/expiry match, and exclusion of non-Practice orders.
