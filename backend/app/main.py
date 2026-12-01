@@ -1,5 +1,7 @@
 import json
 import asyncio
+import csv
+import io
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hmac
@@ -11,6 +13,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
@@ -319,6 +322,87 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "expiry_confirmation_available": row.expiry_confirmation_available,
             "created_at": row.created_at.isoformat(),
         } for row in rows]
+
+    @application.get(
+        "/api/v1/market/closed-position-history/captures/{capture_id}/inspect",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def inspect_closed_position_history_capture(
+        capture_id: str,
+        db: Session = Depends(get_db),
+    ) -> Dict[str, object]:
+        """Return structural metadata only; do not infer broker field semantics."""
+        row = get_practice_history_capture(db, capture_id)
+        if row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="History capture not found.")
+        profile = json.loads(row.schema_profile_json)
+        raw_records = json.loads(row.raw_payload_json)
+        return {
+            "capture_id": row.capture_id,
+            "payload_sha256": row.payload_sha256,
+            "account_type": row.account_type,
+            "record_count": row.record_count,
+            "fields": profile.get("fields", []),
+            "candidate_identifier_fields": profile.get("candidate_identifier_fields", []),
+            "candidate_open_time_fields": profile.get("candidate_open_time_fields", []),
+            "candidate_expiry_fields": profile.get("candidate_expiry_fields", []),
+            "candidate_settlement_fields": profile.get("candidate_settlement_fields", []),
+            "schema_verified": False,
+            "expiry_confirmation_available": False,
+            "raw_record_container": "array" if isinstance(raw_records, list) else "object",
+            "notice": "Field candidates are heuristic only; values and broker semantics require independent review.",
+        }
+
+    @application.get(
+        "/api/v1/market/closed-position-history/captures/{capture_id}/export",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def export_closed_position_history_capture(
+        capture_id: str,
+        format: str = Query(default="json", pattern="^(json|csv)$"),
+        db: Session = Depends(get_db),
+    ) -> Response:
+        """Export captured records without normalizing or altering broker values."""
+        row = get_practice_history_capture(db, capture_id)
+        if row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="History capture not found.")
+        records = json.loads(row.raw_payload_json)
+        rows = records if isinstance(records, list) else [records]
+        if format == "json":
+            payload = json.dumps({
+                "capture_id": row.capture_id,
+                "payload_sha256": row.payload_sha256,
+                "account_type": row.account_type,
+                "records": records,
+                "schema_profile": json.loads(row.schema_profile_json),
+                "schema_verified": False,
+            }, ensure_ascii=False, indent=2)
+            return Response(
+                content=payload,
+                media_type="application/json",
+                headers={"Content-Disposition": f'attachment; filename="{capture_id}.json"'},
+            )
+        output = io.StringIO(newline="")
+        fieldnames = sorted({str(key) for item in rows if isinstance(item, dict) for key in item.keys()})
+        if not fieldnames:
+            fieldnames = ["raw_record_json"]
+        writer = csv.DictWriter(output, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        for item in rows:
+            if isinstance(item, dict):
+                writer.writerow({
+                    key: (json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value)
+                    for key, value in item.items()
+                })
+            else:
+                writer.writerow({"raw_record_json": json.dumps(item, ensure_ascii=False)})
+        return Response(
+            content="\\ufeff" + output.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{capture_id}.csv"'},
+        )
 
     @application.get(
         "/api/v1/market/closed-position-history/captures/{capture_id}",
