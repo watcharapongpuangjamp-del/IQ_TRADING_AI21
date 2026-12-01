@@ -284,5 +284,37 @@ class CripsyHistoryApiTests(unittest.TestCase):
 
 
 
+    def test_incremental_sync_plan_requires_bearer_token(self):
+        app, connector = self.make_app()
+        with TestClient(app) as client:
+            response = client.get("/api/v1/market/closed-position-history/sync-plan")
+        self.assertEqual(response.status_code, 401)
+
+    def test_incremental_sync_plan_returns_overlapping_offsets(self):
+        app, connector = self.make_app()
+        with (
+            patch.object(connector, "connect", new=AsyncMock(return_value=True)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            TestClient(app) as client,
+        ):
+            response = client.get(
+                "/api/v1/market/closed-position-history/sync-plan?page_limit=25&max_pages=3",
+                headers={"Authorization": "Bearer test-api-token"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["offsets"], [0, 25, 50])
+        self.assertEqual(response.json()["strategy"], "OVERLAPPING_HEAD_SCAN")
+
+    def test_sync_checkpoint_requires_bearer_token(self):
+        app, connector = self.make_app()
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/market/closed-position-history/sync-checkpoint?evidence_id=hme_missing",
+                json={"capture_ids": ["phc_missing"]},
+            )
+        self.assertEqual(response.status_code, 401)
+
+
+
 if __name__ == "__main__":
     unittest.main()
