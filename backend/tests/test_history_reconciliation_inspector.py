@@ -1,3 +1,4 @@
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -23,11 +24,23 @@ def snapshot(*, approved=True):
         {"field_path": "opened", "semantic": "opened_at", "unit": "unix_ms", "source_reference": "manual#open-time", "reviewed_by": "operator", "approved": True},
         {"field_path": "expired", "semantic": "actual_expiry_at", "unit": "unix_ms", "source_reference": "manual#expiry-time", "reviewed_by": "operator", "approved": True},
     ]
+    evidence_data = {"items": items, "reviewer": "operator", "approved": approved, "source_version": "docs-v1"}
+    profile = json.loads(capture().schema_profile_json)
+    digest_input = json.dumps({
+        "schema_profile": profile,
+        "mapping": mapping,
+        "evidence": items,
+        "reviewer": "operator",
+        "approved": approved,
+        "source_version": "docs-v1",
+    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return SimpleNamespace(
         evidence_id="hme_test",
         approved=approved,
         mapping_json=json.dumps(mapping),
-        evidence_json=json.dumps({"items": items}),
+        schema_profile_json=json.dumps(profile),
+        evidence_json=json.dumps(evidence_data),
+        evidence_sha256=hashlib.sha256(digest_input.encode("utf-8")).hexdigest(),
     )
 
 
@@ -68,3 +81,20 @@ def test_inspector_ignores_non_practice_local_orders():
     assert report["local_practice_orders_considered"] == 0
     assert report["results"][0]["status"] == "UNMATCHED_BROKER_RECORD"
     assert report["learning_eligible"] is False
+
+
+
+def test_inspector_rejects_tampered_evidence_snapshot():
+    evidence = snapshot()
+    evidence.mapping_json = json.dumps({"order_id": "other", "instrument": "asset"})
+    report = build_capture_reconciliation(capture=capture(), evidence_snapshot=evidence, local_orders=[local_order()])
+    assert report["status"] == "BLOCKED_EVIDENCE_INTEGRITY"
+    assert report["results"] == []
+
+
+def test_inspector_rejects_evidence_from_another_schema_profile():
+    evidence = snapshot()
+    evidence.schema_profile_json = json.dumps({"fields": [{"path": "different"}]})
+    report = build_capture_reconciliation(capture=capture(), evidence_snapshot=evidence, local_orders=[local_order()])
+    assert report["status"] == "BLOCKED_EVIDENCE_INTEGRITY" or report["status"] == "BLOCKED_SCHEMA_PROFILE_MISMATCH"
+    assert report["results"] == []
