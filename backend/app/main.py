@@ -48,6 +48,9 @@ from app.ml.registry import ModelRegistryService
 from app.ml.trainer import ModelTrainer, ValidationGatePolicy
 from app.models import ModelRegistryModel, OrderRecordModel, RiskPolicyModel, TradingStateModel
 from app.repositories.historical_candles import HistoricalCandleRepository
+from app.connectors.history_reconciliation_inspector import build_capture_reconciliation
+from app.repositories.history_mapping_evidence import list_mapping_evidence
+from app.repositories.history_reconciliation_audit import save_reconciliation_results
 from app.repositories.practice_history_capture import (
     get_practice_history_capture,
     list_practice_history_captures,
@@ -431,6 +434,49 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "created_at": row.created_at.isoformat(),
             "read_only": True,
         }
+
+    @application.post(
+        "/api/v1/market/closed-position-history/captures/{capture_id}/reconcile",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def reconcile_captured_practice_history(
+        capture_id: str,
+        evidence_id: str = Query(..., min_length=8, max_length=64),
+        db: Session = Depends(get_db),
+    ) -> Dict[str, object]:
+        """Run a local-only, read-only reconciliation against Practice orders."""
+        capture = get_practice_history_capture(db, capture_id)
+        if capture is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="History capture not found.")
+        from app.models import HistoryMappingEvidenceModel
+        snapshot = db.get(HistoryMappingEvidenceModel, evidence_id)
+        if snapshot is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mapping evidence snapshot not found.")
+        local_orders = db.query(OrderRecordModel).filter(OrderRecordModel.mode == "PRACTICE").all()
+        report = build_capture_reconciliation(capture=capture, evidence_snapshot=snapshot, local_orders=local_orders)
+        if report["status"] == "COMPLETED_READ_ONLY":
+            from app.connectors.history_reconciliation import ReconciliationResult
+            audit_results = [
+                ReconciliationResult(
+                    local_order_id=item["local_order_id"],
+                    broker_order_id=item["broker_order_id"],
+                    status=item["status"],
+                    identity_matched=item["identity_matched"],
+                    instrument_matched=item["instrument_matched"],
+                    expiry_matched=item["expiry_matched"],
+                    learning_eligible=False,
+                    reason=item["reason"],
+                )
+                for item in report["results"]
+            ]
+            saved = save_reconciliation_results(
+                db, batch_id=report["batch_id"], results=audit_results, evidence_id=evidence_id
+            )
+            report["audit_count"] = len(saved)
+        else:
+            report["audit_count"] = 0
+        return report
 
     @application.get(
         "/api/v1/market/assets",
