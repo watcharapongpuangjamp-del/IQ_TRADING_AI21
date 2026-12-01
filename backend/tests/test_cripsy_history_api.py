@@ -135,10 +135,6 @@ class CripsyHistoryApiTests(unittest.TestCase):
         self.assertNotIn("private upstream diagnostic", response.text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_capture_endpoint_persists_practice_payload_locally(self):
         app, connector = self.make_app()
         payload = {
@@ -216,3 +212,30 @@ if __name__ == "__main__":
         with TestClient(app) as client:
             response = client.post("/api/v1/market/closed-position-history/captures")
         self.assertEqual(response.status_code, 401)
+
+
+
+    def test_workflow_endpoint_requires_bearer_token(self):
+        app, connector = self.make_app()
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/market/closed-position-history/captures/phc_missing/workflow?evidence_id=hme_missing"
+            )
+        self.assertEqual(response.status_code, 401)
+
+    def test_workflow_endpoint_returns_404_for_unknown_capture(self):
+        app, connector = self.make_app()
+        with (
+            patch.object(connector, "connect", new=AsyncMock(return_value=True)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            TestClient(app) as client,
+        ):
+            response = client.post(
+                "/api/v1/market/closed-position-history/captures/phc_missing/workflow?evidence_id=hme_missing",
+                headers={"Authorization": "Bearer test-api-token"},
+            )
+        self.assertEqual(response.status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
