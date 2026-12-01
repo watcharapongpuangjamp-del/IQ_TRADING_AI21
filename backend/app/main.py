@@ -170,32 +170,87 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         finally:
             db.close()
 
+        worker_id = uuid4().hex
+        lease_seconds = 90
+        heartbeat_seconds = 20
+
+        async def renew_job_lease(job_id: str):
+            while True:
+                await asyncio.sleep(heartbeat_seconds)
+                heartbeat_db = SessionLocal()
+                try:
+                    from app.models import PracticeHistorySyncJobModel
+                    now = datetime.now(timezone.utc)
+                    renewed = heartbeat_db.execute(
+                        update(PracticeHistorySyncJobModel)
+                        .where(
+                            PracticeHistorySyncJobModel.job_id == job_id,
+                            PracticeHistorySyncJobModel.status == "RUNNING",
+                            PracticeHistorySyncJobModel.worker_id == worker_id,
+                        )
+                        .values(heartbeat_at=now, lease_expires_at=now + timedelta(seconds=lease_seconds), updated_at=now)
+                    )
+                    heartbeat_db.commit()
+                    if renewed.rowcount != 1:
+                        return
+                except Exception:
+                    heartbeat_db.rollback()
+                    return
+                finally:
+                    heartbeat_db.close()
+
         async def sync_job_worker():
             while True:
                 db = SessionLocal()
                 job = None
                 try:
                     from app.models import PracticeHistorySyncJobModel
+                    now = datetime.now(timezone.utc)
                     job = db.scalar(
                         select(PracticeHistorySyncJobModel)
                         .where(
-                            PracticeHistorySyncJobModel.status == "QUEUED",
-                            or_(PracticeHistorySyncJobModel.next_attempt_at.is_(None), PracticeHistorySyncJobModel.next_attempt_at <= datetime.now(timezone.utc)),
+                            or_(
+                                (
+                                    (PracticeHistorySyncJobModel.status == "QUEUED")
+                                    & or_(
+                                        PracticeHistorySyncJobModel.next_attempt_at.is_(None),
+                                        PracticeHistorySyncJobModel.next_attempt_at <= now,
+                                    )
+                                ),
+                                (
+                                    (PracticeHistorySyncJobModel.status == "RUNNING")
+                                    & PracticeHistorySyncJobModel.lease_expires_at.is_not(None)
+                                    & (PracticeHistorySyncJobModel.lease_expires_at <= now)
+                                ),
+                            )
                         )
                         .order_by(PracticeHistorySyncJobModel.created_at.asc())
                         .limit(1)
                     )
                     if job is not None:
-                        # Conditional SQLite claim: a second worker cannot claim the same job.
                         claim_time = datetime.now(timezone.utc)
+                        eligible = or_(
+                            (
+                                (PracticeHistorySyncJobModel.status == "QUEUED")
+                                & or_(
+                                    PracticeHistorySyncJobModel.next_attempt_at.is_(None),
+                                    PracticeHistorySyncJobModel.next_attempt_at <= claim_time,
+                                )
+                            ),
+                            (
+                                (PracticeHistorySyncJobModel.status == "RUNNING")
+                                & PracticeHistorySyncJobModel.lease_expires_at.is_not(None)
+                                & (PracticeHistorySyncJobModel.lease_expires_at <= claim_time)
+                            ),
+                        )
                         claimed = db.execute(
                             update(PracticeHistorySyncJobModel)
-                            .where(
-                                PracticeHistorySyncJobModel.job_id == job.job_id,
-                                PracticeHistorySyncJobModel.status == "QUEUED",
-                            )
+                            .where(PracticeHistorySyncJobModel.job_id == job.job_id, eligible)
                             .values(
                                 status="RUNNING",
+                                worker_id=worker_id,
+                                heartbeat_at=claim_time,
+                                lease_expires_at=claim_time + timedelta(seconds=lease_seconds),
                                 attempts=PracticeHistorySyncJobModel.attempts + 1,
                                 started_at=claim_time,
                                 updated_at=claim_time,
@@ -208,6 +263,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                             await asyncio.sleep(1)
                             continue
                         db.refresh(job)
+                        heartbeat_task = asyncio.create_task(renew_job_lease(job.job_id))
                         try:
                             result = await run_practice_history_sync(
                                 evidence_id=job.evidence_id,
@@ -233,12 +289,15 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                                 job.next_attempt_at = None
                             if job.status in {"COMPLETED", "FAILED"}:
                                 job.completed_at = datetime.now(timezone.utc)
+                            job.worker_id = None
+                            job.lease_expires_at = None
+                            job.heartbeat_at = None
                             job.updated_at = datetime.now(timezone.utc)
                             db.commit()
                         except Exception as exc:
                             db.rollback()
                             job = db.get(PracticeHistorySyncJobModel, job.job_id)
-                            if job is not None:
+                            if job is not None and job.worker_id == worker_id:
                                 job.last_error = type(exc).__name__[:256]
                                 job.status = "QUEUED" if job.attempts < job.max_attempts else "FAILED"
                                 if job.status == "QUEUED":
@@ -246,10 +305,18 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                                     job.next_attempt_at = datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
                                 else:
                                     job.next_attempt_at = None
-                                job.updated_at = datetime.now(timezone.utc)
-                                if job.status == "FAILED":
                                     job.completed_at = datetime.now(timezone.utc)
+                                job.worker_id = None
+                                job.lease_expires_at = None
+                                job.heartbeat_at = None
+                                job.updated_at = datetime.now(timezone.utc)
                                 db.commit()
+                        finally:
+                            heartbeat_task.cancel()
+                            try:
+                                await heartbeat_task
+                            except asyncio.CancelledError:
+                                pass
                 except Exception:
                     db.rollback()
                 finally:
