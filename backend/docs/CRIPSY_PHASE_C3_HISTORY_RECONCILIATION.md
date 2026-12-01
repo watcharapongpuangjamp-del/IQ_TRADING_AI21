@@ -19,3 +19,5 @@ This feature is read-only. It does not place, cancel, sell or resubmit orders. I
 ## API contract tests
 
 The API test suite covers missing Bearer authorization, rejection of non-Cripsy connectors, disconnected Practice sessions, invalid instrument formats, and successful read-only history forwarding with query parameters. These tests use a mocked connector and do not replace a real Practice-session payload validation.
+
+The API contract tests additionally cover out-of-range pagination (422) and sanitized upstream failures (502); the latter asserts that private upstream exception text is not returned to the client.
