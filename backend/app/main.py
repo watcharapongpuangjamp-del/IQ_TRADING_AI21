@@ -50,6 +50,7 @@ from app.models import ModelRegistryModel, OrderRecordModel, RiskPolicyModel, Tr
 from app.repositories.historical_candles import HistoricalCandleRepository
 from app.connectors.history_reconciliation_inspector import build_capture_reconciliation
 from app.connectors.history_workflow_orchestrator import build_history_workflow_report
+from app.connectors.history_pagination import audit_history_pages
 from app.repositories.history_mapping_evidence import save_mapping_evidence
 from app.repositories.history_reconciliation_audit import list_reconciliation_results, save_reconciliation_results
 from app.repositories.practice_history_capture import (
@@ -484,6 +485,63 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             workflow["stages"][-2]["status"] = "SKIPPED"
         workflow["reconciliation"] = reconciliation
         return workflow
+
+    @application.post(
+        "/api/v1/market/closed-position-history/pagination-audit",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def audit_practice_history_pagination(
+        payload: Dict[str, object],
+        evidence_id: str = Query(..., min_length=8, max_length=64),
+        db: Session = Depends(get_db),
+    ) -> Dict[str, object]:
+        """Audit a selected set of locally captured pages; never contacts broker."""
+        capture_ids = payload.get("capture_ids")
+        if not isinstance(capture_ids, list) or not capture_ids or len(capture_ids) > 200:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="capture_ids must contain 1 to 200 IDs.")
+        if any(not isinstance(value, str) or not value.strip() for value in capture_ids):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Every capture ID must be a non-empty string.")
+        if len(set(capture_ids)) != len(capture_ids):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Duplicate capture IDs are not allowed.")
+        from app.models import HistoryMappingEvidenceModel
+        evidence_snapshot = db.get(HistoryMappingEvidenceModel, evidence_id)
+        if evidence_snapshot is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mapping evidence snapshot not found.")
+        if not evidence_snapshot.approved:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mapping evidence is not approved.")
+        try:
+            evidence_profile = json.loads(evidence_snapshot.schema_profile_json)
+            mapping_data = json.loads(evidence_snapshot.mapping_json)
+            evidence_data = json.loads(evidence_snapshot.evidence_json)
+            digest_input = json.dumps({
+                "schema_profile": evidence_profile,
+                "mapping": mapping_data,
+                "evidence": evidence_data.get("items", []),
+                "reviewer": evidence_data.get("reviewer", ""),
+                "approved": bool(evidence_data.get("approved", False)),
+                "source_version": evidence_data.get("source_version", ""),
+            }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            evidence_digest = __import__("hashlib").sha256(digest_input.encode("utf-8")).hexdigest()
+            if evidence_digest != evidence_snapshot.evidence_sha256 or evidence_data.get("approved") is not True:
+                raise ValueError("Evidence integrity or approval state mismatch.")
+            broker_id_path = mapping_data.get("order_id")
+            if not isinstance(broker_id_path, str) or not broker_id_path.strip():
+                raise ValueError("Broker order ID mapping is missing.")
+        except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mapping evidence failed integrity checks.")
+        captures = []
+        for capture_id in capture_ids:
+            capture = get_practice_history_capture(db, capture_id)
+            if capture is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"History capture not found: {capture_id}")
+            if json.loads(capture.schema_profile_json) != evidence_profile:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Capture schema does not match mapping evidence.")
+            captures.append(capture)
+        report = audit_history_pages(captures, broker_order_id_path=broker_id_path)
+        report["evidence_id"] = evidence_id
+        report["capture_ids"] = capture_ids
+        return report
 
     @application.get(
         "/api/v1/market/closed-position-history/workflows/{batch_id}/audit",
