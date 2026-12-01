@@ -1,0 +1,90 @@
+"""Read-only, fail-closed reconciliation of captured Practice history."""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from typing import Any, Iterable
+from uuid import uuid4
+
+from app.connectors.history_mapping import HistoryFieldMapping, normalize_history_record
+from app.connectors.history_mapping_review import FieldEvidence, review_history_mapping
+from app.connectors.history_reconciliation import LocalOrderReference, reconcile_history
+from app.connectors.history_validation import validate_history_record
+
+
+def build_capture_reconciliation(
+    *,
+    capture: Any,
+    evidence_snapshot: Any | None,
+    local_orders: Iterable[Any],
+) -> dict[str, Any]:
+    """Reconcile one stored Practice capture; never mutates orders or learning data."""
+    batch_id = f"hrb_{uuid4().hex}"
+    base = {
+        "batch_id": batch_id,
+        "capture_id": capture.capture_id,
+        "evidence_id": getattr(evidence_snapshot, "evidence_id", None),
+        "account_type": capture.account_type,
+        "read_only": True,
+        "learning_eligible": False,
+        "orders_mutated": False,
+    }
+    if capture.account_type != "PRACTICE":
+        return {**base, "status": "REJECTED_NON_PRACTICE_CAPTURE", "issues": ["PRACTICE_CAPTURE_REQUIRED"], "results": []}
+    if evidence_snapshot is None:
+        return {**base, "status": "BLOCKED_MAPPING_EVIDENCE_REQUIRED", "issues": ["MAPPING_EVIDENCE_REQUIRED"], "results": []}
+    if not evidence_snapshot.approved:
+        return {**base, "status": "BLOCKED_MAPPING_NOT_APPROVED", "issues": ["MAPPING_SNAPSHOT_NOT_APPROVED"], "results": []}
+
+    try:
+        profile = json.loads(capture.schema_profile_json)
+        mapping_data = json.loads(evidence_snapshot.mapping_json)
+        evidence_data = json.loads(evidence_snapshot.evidence_json)
+        mapping = HistoryFieldMapping(**mapping_data)
+        evidence_items = evidence_data.get("items", [])
+        evidence = [FieldEvidence(**item) for item in evidence_items]
+    except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+        return {**base, "status": "BLOCKED_INVALID_EVIDENCE_SNAPSHOT", "issues": ["EVIDENCE_SNAPSHOT_INVALID"], "results": []}
+
+    review = review_history_mapping(mapping, evidence, profile)
+    if not review.accepted:
+        return {**base, "status": "BLOCKED_MAPPING_REVIEW", "issues": list(review.issues), "results": []}
+
+    try:
+        raw = json.loads(capture.raw_payload_json)
+        records = raw if isinstance(raw, list) else [raw]
+        normalized = [normalize_history_record(item, mapping) for item in records]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {**base, "status": "BLOCKED_CAPTURE_INVALID", "issues": ["CAPTURE_PAYLOAD_INVALID"], "results": []}
+
+    validation = [validate_history_record(item) for item in normalized]
+    local_refs = [
+        LocalOrderReference(
+            order_id=order.order_id,
+            broker_order_id=order.broker_order_id,
+            instrument=order.instrument,
+            requested_expiry_seconds=order.expiry_seconds,
+            submitted_expiry_seconds=order.expiry_seconds,
+        )
+        for order in local_orders
+        if (order.mode or "").upper() == "PRACTICE" and order.broker_order_id
+    ]
+    results = reconcile_history(local_refs, normalized)
+    rows = []
+    for index, result in enumerate(results):
+        validation_result = validation[index] if index < len(validation) else None
+        rows.append({
+            **asdict(result),
+            "validation_valid": validation_result.valid if validation_result else None,
+            "validation_issues": list(validation_result.issues) if validation_result else [],
+            "learning_eligible": False,
+        })
+    return {
+        **base,
+        "status": "COMPLETED_READ_ONLY",
+        "issues": [],
+        "mapping_reviewed_fields": list(review.reviewed_fields),
+        "record_count": len(normalized),
+        "local_practice_orders_considered": len(local_refs),
+        "results": rows,
+    }
