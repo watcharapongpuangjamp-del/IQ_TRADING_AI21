@@ -232,6 +232,29 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return connector
 
     @application.get(
+        "/api/v1/market/closed-position-history",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "Execution"],
+    )
+    async def get_closed_position_history(
+        limit: int = Query(default=50, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=10000),
+        instrument: str | None = Query(default=None, min_length=3, max_length=20),
+    ) -> Dict[str, object]:
+        """Read-only Cripsy Practice closed-position history for schema discovery."""
+        if instrument and not INSTRUMENT_PATTERN.match(instrument):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid instrument format.")
+        active = require_cripsy_market_connector()
+        try:
+            return await active.get_closed_position_history(limit, offset, instrument)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        except (ConnectionError, PermissionError) as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cripsy closed-position history query failed.") from exc
+
+    @application.get(
         "/api/v1/market/assets",
         response_model=List[BrokerAssetSchema],
         dependencies=[Depends(verify_bearer_token)],
