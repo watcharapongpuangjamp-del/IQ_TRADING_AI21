@@ -15,8 +15,6 @@ def build_history_workflow_report(reconciliation_report: dict[str, Any]) -> dict
         "REJECTED_NON_PRACTICE_CAPTURE": ("practice_capture", "PRACTICE_CAPTURE_REQUIRED"),
         "BLOCKED_MAPPING_EVIDENCE_REQUIRED": ("mapping_evidence", "MAPPING_EVIDENCE_REQUIRED"),
         "BLOCKED_MAPPING_NOT_APPROVED": ("mapping_evidence", "MAPPING_SNAPSHOT_NOT_APPROVED"),
-        "BLOCKED_MAPPING_EVIDENCE_REQUIRED": ("mapping_evidence", "MAPPING_EVIDENCE_REQUIRED"),
-        "BLOCKED_MAPPING_NOT_APPROVED": ("mapping_evidence", "MAPPING_SNAPSHOT_NOT_APPROVED"),
         "BLOCKED_EVIDENCE_INTEGRITY": ("evidence_integrity", "EVIDENCE_DIGEST_MISMATCH"),
         "BLOCKED_SCHEMA_PROFILE_MISMATCH": ("schema_binding", "EVIDENCE_SCHEMA_PROFILE_MISMATCH"),
         "BLOCKED_INVALID_EVIDENCE_SNAPSHOT": ("mapping_evidence", "EVIDENCE_SNAPSHOT_INVALID"),
