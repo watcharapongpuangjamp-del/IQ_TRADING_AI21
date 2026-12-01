@@ -43,8 +43,8 @@ def test_blocked_mapping_review_stops_later_stages():
     assert report["status"] == "BLOCKED"
     assert report["blocked_stage"] == "mapping_review"
     assert report["blocked_reason"] == "MAPPING_REVIEW_FAILED"
-    assert report["stages"][4]["status"] == "NOT_REACHED"
-    assert report["stages"][5]["status"] == "NOT_REACHED"
+    assert report["stages"][5]["status"] == "BLOCKED"
+    assert report["stages"][6]["status"] == "NOT_REACHED"
     assert report["stages"][-1]["status"] == "DISABLED"
 
 
@@ -55,4 +55,14 @@ def test_non_practice_capture_is_rejected_at_first_stage():
     ))
     assert report["blocked_stage"] == "practice_capture"
     assert report["stages"][0]["status"] == "BLOCKED"
-    assert report["audit_count"] if "audit_count" in report else True
+
+
+
+def test_missing_evidence_is_visible_as_blocking_stage():
+    report = build_history_workflow_report(base(
+        status="BLOCKED_MAPPING_EVIDENCE_REQUIRED",
+        results=[],
+    ))
+    assert report["blocked_stage"] == "mapping_evidence"
+    assert report["stages"][1]["status"] == "BLOCKED"
+    assert report["stages"][2]["status"] == "NOT_REACHED"
