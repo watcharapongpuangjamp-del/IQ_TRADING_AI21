@@ -1,3 +1,4 @@
+import json
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -339,8 +340,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "requested_limit": row.requested_limit,
             "requested_offset": row.requested_offset,
             "instrument_filter": row.instrument_filter,
-            "raw_records": __import__("json").loads(row.raw_payload_json),
-            "schema_profile": __import__("json").loads(row.schema_profile_json),
+            "raw_records": json.loads(row.raw_payload_json),
+            "schema_profile": json.loads(row.schema_profile_json),
             "schema_verified": row.schema_verified,
             "expiry_confirmation_available": row.expiry_confirmation_available,
             "created_at": row.created_at.isoformat(),
