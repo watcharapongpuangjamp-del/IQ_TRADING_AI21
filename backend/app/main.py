@@ -292,6 +292,12 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                                 instrument=job.instrument_filter,
                                 db=db,
                             )
+                            # A worker whose lease was replaced must never finalize a job
+                            # now owned by another process.
+                            db.refresh(job)
+                            if job.status != "RUNNING" or job.worker_id != worker_id:
+                                db.rollback()
+                                continue
                             job.result_json = json.dumps(result, ensure_ascii=False, default=str)
                             result_status = str(result.get("status", ""))
                             if result_status == "SYNC_COMPLETE_READ_ONLY":
@@ -317,7 +323,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                         except Exception as exc:
                             db.rollback()
                             job = db.get(PracticeHistorySyncJobModel, job.job_id)
-                            if job is not None and job.worker_id == worker_id:
+                            if job is not None and job.status == "RUNNING" and job.worker_id == worker_id:
                                 job.last_error = type(exc).__name__[:256]
                                 job.status = "QUEUED" if job.attempts < job.max_attempts else "FAILED"
                                 if job.status == "QUEUED":
