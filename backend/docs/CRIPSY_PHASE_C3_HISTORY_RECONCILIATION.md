@@ -43,3 +43,9 @@ This is an application-level append-only convention, not tamper-proof storage: a
 The `history_reconciliation_audits` table stores each reconciliation result locally with batch ID, local/broker order identifiers, status, identity/instrument/expiry match flags, reason, optional mapping evidence ID, creation time, and a SHA-256 digest. Identical result payloads are idempotent. A changed batch is recorded separately. The repository rejects any result with `learning_eligible=True`, regardless of caller input.
 
 The repository provides batch-scoped reads with bounded limits. No broker order submission, cancellation, resubmission, or Learning activation is performed. This is an application-level audit log, not tamper-proof storage against direct database writers.
+
+## C3.10 fail-closed Learning Data Gate
+
+`history_learning_gate.py` evaluates structural validation, mapping review, evidence reference, exact reconciliation status, expiry match, independent broker-field semantic verification, and explicit dataset-admission approval. The two external approvals default to false. A passing decision only admits a record to a separately governed candidate dataset; `learning_eligible` remains false and the gate does not train, deploy, or promote models.
+
+No broker history field semantics are considered independently verified merely because a schema path exists or a mapping reviewer approved it. Real Practice payloads and authoritative field documentation are still required before those approvals can truthfully be supplied.
