@@ -155,3 +155,16 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - Checkpoints merge and retain up to 5,000 recent Broker Order IDs. A failed or incomplete pagination audit does not advance the checkpoint.
 - This is not a broker delta cursor: it uses overlap scanning because the documented history interface in this workstream is offset-based. Deep scans are still needed periodically to detect late-settled or older records.
 - Added planner tests and authenticated API tests. Runtime execution, full test suite, and real Practice account verification remain outstanding.
+
+
+### C3.20 — Bounded Incremental Sync Worker
+
+- Added authenticated `POST /api/v1/market/closed-position-history/sync-run` with bounded `page_limit`, `max_pages`, optional instrument, and mandatory approved mapping evidence.
+- The worker calls only the existing Cripsy read-only history method. Each response must explicitly identify Practice, read-only support, and the approved schema profile before being captured into local SQL.
+- Pages are requested sequentially from offset zero. The worker continues until it receives a terminal short page or reaches the configured page cap. It does not stop merely because a page contains known IDs: a full page is not proof that the broker history has ended.
+- Each page is stored as an immutable capture and audited together for offset continuity, payload digest, record count, missing/duplicate Broker Order IDs, and terminal-page confirmation.
+- The checkpoint advances only when a terminal short page is observed and the full pagination audit returns `PAGINATION_COMPLETE_READ_ONLY`. Partial scans, interrupted connections, schema/mapping problems, and integrity issues retain captures for inspection but do not advance the checkpoint.
+- The response reports new IDs relative to the previous checkpoint, page-level capture IDs, the audit report, and whether the checkpoint advanced.
+- This endpoint is a bounded, request-triggered worker, not a continuously running background scheduler. It performs no order submission or mutation, no learning admission, and no cloud persistence. The broker history call is read-only and Practice-only.
+- Automatic reconnect/retry and scheduled execution are not included yet. If the session disconnects or a page fails, the run returns an interrupted status and the next run restarts from offset zero, reusing idempotent local capture deduplication.
+- API tests cover authentication, invalid instrument rejection before broker access, and refusal to run without approved mapping evidence. Runtime execution and real Practice account verification remain outstanding.
