@@ -2,12 +2,12 @@ name: Backend Tests
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, feature/cripsy-c1-fixed-snapshot ]
     paths:
       - 'backend/**'
       - '.github/workflows/backend-tests.yml'
   pull_request:
-    branches: [ main, master, feature/cripsy-practice-balance-phase-b2, feature/cripsy-market-data-api-phase-b3 ]
+    branches: [ main, master, feature/cripsy-practice-balance-phase-b2, feature/cripsy-market-data-api-phase-b3, feature/cripsy-c1-fixed-snapshot ]
     paths:
       - 'backend/**'
       - '.github/workflows/backend-tests.yml'
