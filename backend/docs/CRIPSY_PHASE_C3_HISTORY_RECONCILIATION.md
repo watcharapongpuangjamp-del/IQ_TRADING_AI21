@@ -21,3 +21,7 @@ This feature is read-only. It does not place, cancel, sell or resubmit orders. I
 The API test suite covers missing Bearer authorization, rejection of non-Cripsy connectors, disconnected Practice sessions, invalid instrument formats, and successful read-only history forwarding with query parameters. These tests use a mocked connector and do not replace a real Practice-session payload validation.
 
 The API contract tests additionally cover out-of-range pagination (422) and sanitized upstream failures (502); the latter asserts that private upstream exception text is not returned to the client.
+
+## C3.6 structural history validation
+
+`history_validation.py` checks normalized records for required identity/instrument fields, positive integer time/duration values, expiry-after-open ordering, settlement-not-before-expiry ordering, and consistency between timestamp delta and mapped expiry duration. It is a structural consistency gate only. It does not prove that broker fields have the asserted meanings or units, does not independently verify expiry, and always returns `learning_eligible=False`. Real Practice payload inspection and broker documentation remain required before configuring a production mapping.
