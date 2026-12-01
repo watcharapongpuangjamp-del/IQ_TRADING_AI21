@@ -179,6 +179,22 @@ class HistoryReconciliationAuditModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class PracticeHistorySyncStateModel(Base):
+    """Local checkpoint for incremental, read-only Practice history scans."""
+
+    __tablename__ = "practice_history_sync_states"
+
+    sync_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    account_type: Mapped[str] = mapped_column(String(20), nullable=False, default="PRACTICE")
+    instrument_filter: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    page_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    recent_broker_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    last_capture_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_payload_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
 class PracticeHistoryCaptureModel(Base):
     """Local-only immutable snapshot of a raw Practice history response."""
 
