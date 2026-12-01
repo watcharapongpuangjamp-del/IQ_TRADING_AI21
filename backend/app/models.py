@@ -204,6 +204,15 @@ class PracticeHistorySyncJobModel(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
 
+class PracticeHistorySyncQueueLockModel(Base):
+    """Singleton write mutex serializing sync-job enqueue conflict checks."""
+
+    __tablename__ = "practice_history_sync_queue_lock"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    lock_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 class PracticeHistorySyncStateModel(Base):
     """Local checkpoint for incremental, read-only Practice history scans."""
 
