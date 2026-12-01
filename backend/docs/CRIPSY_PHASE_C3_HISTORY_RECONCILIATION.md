@@ -107,3 +107,14 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - The response includes counts for records, identity matches, mismatches, and validation failures.
 - The report explicitly keeps learning admission disabled and confirms no order mutation or model training.
 - Added tests for completed, blocked mapping-review, and non-Practice workflows.
+
+
+## C3.16 — End-to-End Workflow and Audit Hardening
+
+- The workflow now distinguishes a clean completion (`COMPLETED_READ_ONLY`) from a completed run containing structurally invalid records (`COMPLETED_WITH_VALIDATION_ISSUES`).
+- The capture-validation stage is marked `REVIEW_REQUIRED` whenever one or more normalized records fail validation; the run remains read-only and learning admission remains disabled.
+- Repaired the history API test module so all capture/workflow tests remain inside the test class and the `unittest.main()` entrypoint is at the end of the module.
+- Added authenticated API tests for workflow bearer-token enforcement, unknown capture handling, audit bearer-token enforcement, and empty audit lookup.
+- Added authenticated read-only endpoint: `GET /api/v1/market/closed-position-history/workflows/{batch_id}/audit?limit=100` to retrieve persisted local audit rows.
+- The workflow still persists audit rows only after the reconciliation inspector completes its structural/mapping checks. No broker mutation or model training is performed.
+- GitHub combined status returned no CI status checks for the latest update. Runtime pytest/unittest execution remains outstanding.
