@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import hmac
 import re
 import time
+from uuid import uuid4
 from typing import Dict, List
 
 from dataclasses import asdict, replace
@@ -14,6 +15,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
@@ -163,14 +165,87 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         db = SessionLocal()
         try:
             seed_initial_records(db)
+            from app.models import PracticeHistorySyncJobModel
+            # Recover jobs interrupted by a process restart. The worker always restarts
+            # from offset zero and relies on immutable capture deduplication.
+            db.query(PracticeHistorySyncJobModel).filter(
+                PracticeHistorySyncJobModel.status == "RUNNING"
+            ).update({"status": "QUEUED", "last_error": "RECOVERED_AFTER_PROCESS_RESTART"})
+            db.commit()
         finally:
             db.close()
-        yield
-        if settings.broker_adapter.strip().lower() in ("http", "iqoption", "cripsy"):
+
+        async def sync_job_worker():
+            while True:
+                db = SessionLocal()
+                job = None
+                try:
+                    from app.models import PracticeHistorySyncJobModel
+                    job = db.scalar(
+                        select(PracticeHistorySyncJobModel)
+                        .where(PracticeHistorySyncJobModel.status == "QUEUED")
+                        .order_by(PracticeHistorySyncJobModel.created_at.asc())
+                        .limit(1)
+                    )
+                    if job is not None:
+                        job.status = "RUNNING"
+                        job.attempts += 1
+                        job.started_at = datetime.now(timezone.utc)
+                        job.updated_at = datetime.now(timezone.utc)
+                        db.commit()
+                        try:
+                            result = await run_practice_history_sync(
+                                evidence_id=job.evidence_id,
+                                page_limit=job.page_limit,
+                                max_pages=job.max_pages,
+                                instrument=job.instrument_filter,
+                                db=db,
+                            )
+                            job.result_json = json.dumps(result, ensure_ascii=False, default=str)
+                            result_status = str(result.get("status", ""))
+                            if result_status == "SYNC_COMPLETE_READ_ONLY":
+                                job.status = "COMPLETED"
+                                job.last_error = ""
+                            elif result_status == "SYNC_INTERRUPTED" and job.attempts < job.max_attempts:
+                                job.status = "QUEUED"
+                                job.last_error = str(result.get("reason") or "SYNC_INTERRUPTED")[:256]
+                            else:
+                                job.status = "FAILED"
+                                job.last_error = str(result.get("reason") or result_status or "SYNC_NOT_COMPLETED")[:256]
+                            if job.status in {"COMPLETED", "FAILED"}:
+                                job.completed_at = datetime.now(timezone.utc)
+                            job.updated_at = datetime.now(timezone.utc)
+                            db.commit()
+                        except Exception as exc:
+                            db.rollback()
+                            job = db.get(PracticeHistorySyncJobModel, job.job_id)
+                            if job is not None:
+                                job.last_error = type(exc).__name__[:256]
+                                job.status = "QUEUED" if job.attempts < job.max_attempts else "FAILED"
+                                job.updated_at = datetime.now(timezone.utc)
+                                if job.status == "FAILED":
+                                    job.completed_at = datetime.now(timezone.utc)
+                                db.commit()
+                except Exception:
+                    db.rollback()
+                finally:
+                    db.close()
+                await asyncio.sleep(2 if job is not None else 3)
+
+        worker_task = asyncio.create_task(sync_job_worker())
+        try:
+            yield
+        finally:
+            worker_task.cancel()
             try:
-                await connector.disconnect()
-            except Exception:
+                await worker_task
+            except asyncio.CancelledError:
                 pass
+            if settings.broker_adapter.strip().lower() in ("http", "iqoption", "cripsy"):
+                try:
+                    await connector.disconnect()
+                except Exception:
+                    pass
 
     application = FastAPI(
         title=settings.app_name,
