@@ -80,7 +80,9 @@ def review_history_mapping(
             continue
         valid = bool(matching) and all(
             item.approved
+            and isinstance(item.source_reference, str)
             and bool(item.source_reference.strip())
+            and isinstance(item.reviewed_by, str)
             and bool(item.reviewed_by.strip())
             for item in matching
         )
