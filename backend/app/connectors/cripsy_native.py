@@ -5,6 +5,7 @@ import math
 from typing import Any, Dict, List, Optional
 
 from app.connectors.base import BrokerConnector, ConnectorOrderResult
+from app.connectors.history_schema import profile_history_payload
 
 
 class CripsyPracticeConnector(BrokerConnector):
@@ -135,6 +136,36 @@ class CripsyPracticeConnector(BrokerConnector):
         if not self._connected or self._client is None:
             raise ConnectionError("Cripsy Practice session is not connected.")
         return self._client
+
+    async def get_closed_position_history(
+        self, limit: int = 50, offset: int = 0, instrument: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Read documented Cripsy Practice history; preserve raw fields without guessing."""
+        await self.get_balance_snapshot()
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("History limit must be between 1 and 100.")
+        if int(offset) < 0 or int(offset) > 10000:
+            raise ValueError("History offset must be between 0 and 10000.")
+        if instrument is not None and (
+            not instrument.strip() or len(instrument) > 20
+            or not all(ch.isalnum() or ch in "-_./" for ch in instrument)
+        ):
+            raise ValueError("Invalid instrument for broker history query.")
+        client = self._require_client()
+        history_method = getattr(client, "history", None)
+        if not callable(history_method):
+            return {"connector": "CRIPSY_NATIVE", "account_type": "PRACTICE",
+                    "history_supported": False, "reason": "CLIENT_HISTORY_METHOD_UNAVAILABLE",
+                    "records": None, "read_only": True}
+        raw = await asyncio.to_thread(history_method, int(limit), int(offset), instrument)
+        if not isinstance(raw, (dict, list)):
+            raise ValueError("Cripsy returned an unsupported history payload type.")
+        return {"connector": "CRIPSY_NATIVE", "account_type": "PRACTICE",
+                "history_supported": True, "limit": int(limit), "offset": int(offset),
+                "instrument": instrument, "records": raw,
+                "schema_profile": profile_history_payload(raw),
+                "schema_verified": False, "expiry_confirmation_available": False,
+                "read_only": True}
 
     async def get_assets(self) -> List[Dict[str, Any]]:
         await self.get_balance_snapshot()
