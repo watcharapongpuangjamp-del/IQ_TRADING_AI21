@@ -80,6 +80,7 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - Added `history_reconciliation_inspector.py` to consume a stored Practice capture and a selected local mapping-evidence snapshot.
 - Mapping is accepted only when the snapshot is approved and the evidence-backed review gate confirms every mapped path against the capture's observed schema profile.
 - Reconciliation considers only local orders explicitly marked `PRACTICE`; LIVE-mode orders are excluded.
+- New authenticated endpoint: `POST /api/v1/market/closed-position-history/mapping-evidence` persists an explicitly reviewed mapping/evidence snapshot locally. It does not infer or approve field meanings.
 - New authenticated endpoint: `POST /api/v1/market/closed-position-history/captures/{capture_id}/reconcile?evidence_id={evidence_id}`.
 - Results are persisted to the local reconciliation audit repository. The endpoint does not update, settle, cancel, or resubmit orders and does not contact the broker.
 - The report always returns `learning_eligible=false`. Structural validation and mapping review do not prove the broker's field semantics; evidence provenance still requires independent operator verification.
