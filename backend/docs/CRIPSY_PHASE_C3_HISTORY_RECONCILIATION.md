@@ -1,0 +1,17 @@
+# Cripsy Practice History Reconciliation (C3.1-C3.4)
+
+## Read-only discovery
+The connector calls only the documented `Client.history(limit, offset, symbol)` method. The authenticated endpoint is:
+
+`GET /api/v1/market/closed-position-history?limit=50&offset=0`
+
+History payload fields are preserved verbatim. Schema profiling reports JSON field paths, observed types and heuristic candidates, but does not expose field values or declare the broker schema verified.
+
+## Explicit mapping
+No default field mapping is enabled. An operator-reviewed `HistoryFieldMapping` is required after inspecting a real Practice payload and broker documentation. Normalization is diagnostic only; completeness is not expiry verification.
+
+## Reconciliation
+Matching requires an exact mapped broker order ID and exact instrument. Duplicate and ambiguous IDs, instrument mismatches, expiry mismatches, and missing history records are surfaced. Every result remains `learning_eligible=False`.
+
+## Safety
+This feature is read-only. It does not place, cancel, sell or resubmit orders. It does not mark C3.0 expiry as VERIFIED, authorize LIVE, or enable model training. Practice connector guards remain in force.
