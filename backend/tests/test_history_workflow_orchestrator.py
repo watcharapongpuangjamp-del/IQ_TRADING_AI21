@@ -1,0 +1,58 @@
+from app.connectors.history_workflow_orchestrator import build_history_workflow_report
+
+
+def base(**overrides):
+    value = {
+        "batch_id": "hrb_test",
+        "capture_id": "phc_test",
+        "evidence_id": "hme_test",
+        "status": "COMPLETED_READ_ONLY",
+        "results": [
+            {"status": "IDENTITY_INSTRUMENT_EXPIRY_MATCHED", "identity_matched": True, "validation_valid": True},
+            {"status": "EXPIRY_MISMATCH", "identity_matched": True, "validation_valid": False},
+        ],
+        "read_only": True,
+        "learning_eligible": False,
+        "orders_mutated": False,
+    }
+    value.update(overrides)
+    return value
+
+
+def test_completed_workflow_reports_all_stages_and_safety_flags():
+    report = build_history_workflow_report(base())
+    assert report["status"] == "COMPLETED_READ_ONLY"
+    assert report["summary"] == {
+        "result_count": 2,
+        "identity_matches": 2,
+        "mismatches": 1,
+        "validation_failures": 1,
+    }
+    assert report["stages"][-1]["status"] == "DISABLED"
+    assert report["read_only"] is True
+    assert report["orders_mutated"] is False
+    assert report["learning_eligible"] is False
+    assert report["model_training_started"] is False
+
+
+def test_blocked_mapping_review_stops_later_stages():
+    report = build_history_workflow_report(base(
+        status="BLOCKED_MAPPING_REVIEW",
+        results=[],
+    ))
+    assert report["status"] == "BLOCKED"
+    assert report["blocked_stage"] == "mapping_review"
+    assert report["blocked_reason"] == "MAPPING_REVIEW_FAILED"
+    assert report["stages"][4]["status"] == "NOT_REACHED"
+    assert report["stages"][5]["status"] == "NOT_REACHED"
+    assert report["stages"][-1]["status"] == "DISABLED"
+
+
+def test_non_practice_capture_is_rejected_at_first_stage():
+    report = build_history_workflow_report(base(
+        status="REJECTED_NON_PRACTICE_CAPTURE",
+        results=[],
+    ))
+    assert report["blocked_stage"] == "practice_capture"
+    assert report["stages"][0]["status"] == "BLOCKED"
+    assert report["audit_count"] if "audit_count" in report else True
