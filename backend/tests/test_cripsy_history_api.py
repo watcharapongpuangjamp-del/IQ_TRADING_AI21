@@ -237,5 +237,27 @@ class CripsyHistoryApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
 
 
+    def test_workflow_audit_endpoint_requires_bearer_token(self):
+        app, connector = self.make_app()
+        with TestClient(app) as client:
+            response = client.get("/api/v1/market/closed-position-history/workflows/hrb_missing/audit")
+        self.assertEqual(response.status_code, 401)
+
+    def test_workflow_audit_endpoint_returns_empty_for_unknown_batch(self):
+        app, connector = self.make_app()
+        with (
+            patch.object(connector, "connect", new=AsyncMock(return_value=True)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            TestClient(app) as client,
+        ):
+            response = client.get(
+                "/api/v1/market/closed-position-history/workflows/hrb_missing/audit",
+                headers={"Authorization": "Bearer test-api-token"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [])
+
+
+
 if __name__ == "__main__":
     unittest.main()
