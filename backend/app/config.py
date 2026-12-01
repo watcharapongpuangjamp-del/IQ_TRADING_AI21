@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     default_execution_mode: str = "SIMULATION"
     allow_live_trading: bool = False
     api_bearer_token: str = ""
+    manual_resolve_admin_token: str = ""
     allowed_origins: str = ""
     model_artifacts_dir: str = "artifacts/models"
     broker_adapter: str = "simulation"
