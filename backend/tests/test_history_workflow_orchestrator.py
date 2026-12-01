@@ -26,6 +26,9 @@ def test_completed_workflow_reports_all_stages_and_safety_flags():
         "result_count": 2,
         "identity_matches": 2,
         "mismatches": 1,
+        "unmatched_broker_records": 0,
+        "duplicate_or_ambiguous": 0,
+        "local_orders_missing_from_page": 0,
         "validation_failures": 1,
     }
     assert report["stages"][5]["status"] == "REVIEW_REQUIRED"
@@ -76,3 +79,15 @@ def test_fully_valid_capture_reports_clean_completion():
     ]))
     assert report["status"] == "COMPLETED_READ_ONLY"
     assert report["stages"][5]["status"] == "PASSED"
+
+
+
+def test_workflow_summary_counts_duplicate_and_missing_page_records():
+    report = build_history_workflow_report(base(results=[
+        {"status": "DUPLICATE_BROKER_ID", "identity_matched": False, "validation_valid": False},
+        {"status": "UNMATCHED_BROKER_RECORD", "identity_matched": False, "validation_valid": True},
+        {"status": "LOCAL_ORDER_NOT_IN_HISTORY", "identity_matched": False, "validation_valid": None},
+    ]))
+    assert report["summary"]["duplicate_or_ambiguous"] == 1
+    assert report["summary"]["unmatched_broker_records"] == 1
+    assert report["summary"]["local_orders_missing_from_page"] == 1
