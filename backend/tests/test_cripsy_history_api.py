@@ -387,5 +387,20 @@ class CripsyHistoryApiTests(unittest.TestCase):
 
 
 
+    def test_sync_job_enqueue_mutex_is_initialized(self):
+        from app.database import SessionLocal
+        from app.models import PracticeHistorySyncQueueLockModel
+
+        app, connector = self.make_app()
+        with TestClient(app):
+            db = SessionLocal()
+            try:
+                lock = db.get(PracticeHistorySyncQueueLockModel, 1)
+                self.assertIsNotNone(lock)
+                self.assertEqual(lock.lock_version, 0)
+            finally:
+                db.close()
+
+
 if __name__ == "__main__":
     unittest.main()
