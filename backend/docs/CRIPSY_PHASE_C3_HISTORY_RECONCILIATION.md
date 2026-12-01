@@ -31,3 +31,9 @@ The API contract tests additionally cover out-of-range pagination (422) and sani
 `history_mapping_review.py` accepts a proposed mapping only when every configured field path appears in the observed schema profile and has explicit reviewed evidence metadata: expected semantic, expected unit, non-empty source reference, reviewer, and approval. Order ID and instrument mappings are mandatory. Rejected reviews return issues and no usable mapping.
 
 This is a governance/consistency gate, not cryptographic proof that a cited document is authentic or that the reviewer interpreted it correctly. The broker documentation and real Practice payload must still be inspected by an operator. No mapping is preconfigured, and learning remains disabled.
+
+## C3.8 local mapping evidence store
+
+The `history_mapping_evidence` table stores append-only review snapshots in the application's local SQL database: schema profile JSON, proposed mapping JSON, evidence metadata, reviewer, approval flag, source version, creation time, and a SHA-256 digest of the canonicalized review payload. Identical submissions are idempotent; changed review metadata creates a new snapshot. The repository exposes save/list operations only and does not expose update/delete methods.
+
+This is an application-level append-only convention, not tamper-proof storage: a user with direct database write access can still alter rows. The digest supports change detection when recomputed against trusted copies; it is not a digital signature. No cloud storage or remote sync is introduced. Existing startup `Base.metadata.create_all` creates the new table for local SQLite databases.
