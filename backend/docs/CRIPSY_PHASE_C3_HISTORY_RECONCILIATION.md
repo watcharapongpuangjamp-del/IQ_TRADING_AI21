@@ -86,3 +86,13 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - The report always returns `learning_eligible=false`. Structural validation and mapping review do not prove the broker's field semantics; evidence provenance still requires independent operator verification.
 - If the mapping snapshot is missing, unapproved, malformed, or fails review, the run is blocked without producing reconciliation rows.
 - Tests added for missing evidence, unapproved evidence, exact identity/instrument/expiry match, and exclusion of non-Practice orders.
+
+
+## C3.14 — Evidence Integrity and Schema-Bound Review
+
+- Mapping review now rejects conflicting semantic or unit attestations for the same mapped field. A valid approval cannot override a contradictory evidence row.
+- Mixed approval records for one field are rejected; every attestation for a mapped path must be approved and complete.
+- The reconciliation inspector now recomputes the mapping-evidence SHA-256 digest before use.
+- The evidence snapshot's stored schema profile must exactly match the Practice capture's schema profile. A valid evidence package from a different capture schema is blocked.
+- New tests cover contradictory semantics, mixed approval, evidence tampering, and cross-schema evidence reuse.
+- This is an integrity and consistency control, not cryptographic proof of source authenticity: source references remain operator-provided and must be independently checked.
