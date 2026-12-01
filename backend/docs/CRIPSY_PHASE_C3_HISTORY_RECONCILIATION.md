@@ -49,3 +49,14 @@ The repository provides batch-scoped reads with bounded limits. No broker order 
 `history_learning_gate.py` evaluates structural validation, mapping review, evidence reference, exact reconciliation status, expiry match, independent broker-field semantic verification, and explicit dataset-admission approval. The two external approvals default to false. A passing decision only admits a record to a separately governed candidate dataset; `learning_eligible` remains false and the gate does not train, deploy, or promote models.
 
 No broker history field semantics are considered independently verified merely because a schema path exists or a mapping reviewer approved it. Real Practice payloads and authoritative field documentation are still required before those approvals can truthfully be supplied.
+
+## C3.11 Practice history capture
+
+The explicit POST capture endpoint stores the raw `records` payload and schema profile in the local SQL database only. It accepts only responses marked `account_type=PRACTICE`, `history_supported=true`, and `read_only=true`. The raw records are canonicalized as JSON and SHA-256 hashed; identical payloads are idempotent. Payloads over 2 MiB are rejected. Capture metadata preserves query limit/offset/instrument, record count, profile, and unverified flags.
+
+Authenticated endpoints:
+- `POST /api/v1/market/closed-position-history/captures` — query and persist a Practice capture
+- `GET /api/v1/market/closed-position-history/captures` — list capture metadata
+- `GET /api/v1/market/closed-position-history/captures/{capture_id}` — retrieve the exact stored records and schema profile
+
+This is local database persistence, not cloud storage. The original read-only history GET remains non-persistent. Raw broker payloads may contain account-related information; protect the local database and API token. Schema verification and expiry confirmation remain false until independently supported by authoritative broker documentation and observed Practice records.
