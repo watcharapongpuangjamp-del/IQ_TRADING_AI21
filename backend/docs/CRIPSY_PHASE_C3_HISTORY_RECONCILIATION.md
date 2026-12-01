@@ -143,3 +143,15 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - Tests added for contiguous pages, terminal-page confirmation, offset gaps, cross-page duplicates, payload tampering, inconsistent page filters, missing IDs, and API input/authentication.
 - Important limitation: this is offset-based completeness checking. It does not establish that the broker's history endpoint provides a stable snapshot while new trades are closing; repeated pulls over a changing history window may still require a later reconciliation pass.
 - Runtime test execution and a real Practice history capture remain outstanding.
+
+
+## C3.19 — Incremental Practice History Synchronization
+
+- Added local SQL model `PracticeHistorySyncStateModel`, scoped by Practice account and instrument filter. It stores page limit, recent Broker Order IDs, last verified capture/hash, and completion timestamp.
+- Added `build_incremental_sync_plan` to produce bounded offsets and the known Broker Order ID set. The plan deliberately starts at offset zero on each run because newly closed trades can shift offset-based history.
+- The strategy is an overlapping head scan: compare returned IDs with the saved known-ID set and stop early only when the caller's page-scanning process observes a page containing only known IDs. The current API returns a plan; it does not yet run the broker page loop.
+- Added `GET /api/v1/market/closed-position-history/sync-plan` to retrieve the local scan plan without contacting the broker.
+- Added `POST /api/v1/market/closed-position-history/sync-checkpoint?evidence_id={evidence_id}`. It advances the local checkpoint only when the submitted captures pass the pagination integrity audit and the mapping evidence digest, approval state, schema binding, and semantic mapping review all pass.
+- Checkpoints merge and retain up to 5,000 recent Broker Order IDs. A failed or incomplete pagination audit does not advance the checkpoint.
+- This is not a broker delta cursor: it uses overlap scanning because the documented history interface in this workstream is offset-based. Deep scans are still needed periodically to detect late-settled or older records.
+- Added planner tests and authenticated API tests. Runtime execution, full test suite, and real Practice account verification remain outstanding.
