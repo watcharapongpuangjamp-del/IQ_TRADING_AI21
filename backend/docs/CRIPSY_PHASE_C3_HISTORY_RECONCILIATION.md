@@ -25,3 +25,9 @@ The API contract tests additionally cover out-of-range pagination (422) and sani
 ## C3.6 structural history validation
 
 `history_validation.py` checks normalized records for required identity/instrument fields, positive integer time/duration values, expiry-after-open ordering, settlement-not-before-expiry ordering, and consistency between timestamp delta and mapped expiry duration. It is a structural consistency gate only. It does not prove that broker fields have the asserted meanings or units, does not independently verify expiry, and always returns `learning_eligible=False`. Real Practice payload inspection and broker documentation remain required before configuring a production mapping.
+
+## C3.7 evidence-backed mapping review gate
+
+`history_mapping_review.py` accepts a proposed mapping only when every configured field path appears in the observed schema profile and has explicit reviewed evidence metadata: expected semantic, expected unit, non-empty source reference, reviewer, and approval. Order ID and instrument mappings are mandatory. Rejected reviews return issues and no usable mapping.
+
+This is a governance/consistency gate, not cryptographic proof that a cited document is authentic or that the reviewer interpreted it correctly. The broker documentation and real Practice payload must still be inspected by an operator. No mapping is preconfigured, and learning remains disabled.
