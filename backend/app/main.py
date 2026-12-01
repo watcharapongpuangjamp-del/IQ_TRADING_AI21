@@ -551,6 +551,147 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         report["capture_ids"] = capture_ids
         return report
 
+    @application.post(
+        "/api/v1/market/closed-position-history/sync-run",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def run_practice_history_sync(
+        evidence_id: str = Query(..., min_length=8, max_length=64),
+        page_limit: int = Query(default=50, ge=1, le=100),
+        max_pages: int = Query(default=10, ge=1, le=50),
+        instrument: str | None = Query(default=None, min_length=3, max_length=20),
+        db: Session = Depends(get_db),
+    ) -> Dict[str, object]:
+        """Run a bounded, read-only Practice history scan and checkpoint only a clean terminal result."""
+        if instrument and not INSTRUMENT_PATTERN.match(instrument):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid instrument format.")
+        active = require_cripsy_market_connector()
+        from app.models import HistoryMappingEvidenceModel
+        evidence_snapshot = db.get(HistoryMappingEvidenceModel, evidence_id)
+        if evidence_snapshot is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mapping evidence snapshot not found.")
+        try:
+            evidence_profile = json.loads(evidence_snapshot.schema_profile_json)
+            mapping_data = json.loads(evidence_snapshot.mapping_json)
+            evidence_data = json.loads(evidence_snapshot.evidence_json)
+            digest_input = json.dumps({
+                "schema_profile": evidence_profile,
+                "mapping": mapping_data,
+                "evidence": evidence_data.get("items", []),
+                "reviewer": evidence_data.get("reviewer", ""),
+                "approved": bool(evidence_data.get("approved", False)),
+                "source_version": evidence_data.get("source_version", ""),
+            }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            evidence_digest = __import__("hashlib").sha256(digest_input.encode("utf-8")).hexdigest()
+            if not evidence_snapshot.approved or evidence_data.get("approved") is not True or evidence_digest != evidence_snapshot.evidence_sha256:
+                raise ValueError("Evidence approval or digest verification failed.")
+            from app.connectors.history_mapping import HistoryFieldMapping
+            from app.connectors.history_mapping_review import FieldEvidence, review_history_mapping
+            mapping = HistoryFieldMapping(**mapping_data)
+            field_evidence = [FieldEvidence(**item) for item in evidence_data.get("items", [])]
+            review = review_history_mapping(mapping, field_evidence, evidence_profile)
+            if not review.accepted or not mapping.order_id:
+                raise ValueError("Mapping review or Broker Order ID mapping is not accepted.")
+        except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mapping evidence failed integrity checks.")
+
+        capture_ids: list[str] = []
+        page_summaries: list[dict[str, object]] = []
+        known_state = db.get(__import__("app.models", fromlist=["PracticeHistorySyncStateModel"]).PracticeHistorySyncStateModel, f"PRACTICE::{instrument or '*'}")
+        known_ids = set(json.loads(known_state.recent_broker_ids_json)) if known_state else set()
+        observed_ids: list[str] = []
+        new_ids: set[str] = set()
+        terminal_short_page = False
+        interrupted_reason = None
+
+        for page_index in range(max_pages):
+            offset = page_index * page_limit
+            try:
+                response = await active.get_closed_position_history(page_limit, offset, instrument)
+                if response.get("account_type") != "PRACTICE" or response.get("read_only") is not True or response.get("history_supported") is not True:
+                    raise PermissionError("Broker response is not a verified read-only Practice history payload.")
+                if response.get("schema_profile") != evidence_profile:
+                    raise ValueError("Broker history schema differs from the approved mapping profile.")
+                capture, _created = save_practice_history_capture(
+                    db, response=response, limit=page_limit, offset=offset, instrument=instrument
+                )
+                capture_ids.append(capture.capture_id)
+                raw = json.loads(capture.raw_payload_json)
+                records = raw if isinstance(raw, list) else [raw]
+                page_ids = []
+                for record in records:
+                    value = record
+                    for part in mapping.order_id.split("."):
+                        value = value.get(part) if isinstance(value, dict) else None
+                    if value is None or not str(value).strip():
+                        raise ValueError("A history record is missing its reviewed Broker Order ID.")
+                    broker_id = str(value).strip()
+                    page_ids.append(broker_id)
+                    observed_ids.append(broker_id)
+                    if broker_id not in known_ids:
+                        new_ids.add(broker_id)
+                page_summaries.append({
+                    "offset": offset, "capture_id": capture.capture_id,
+                    "record_count": len(records), "new_order_ids": sum(1 for value in page_ids if value not in known_ids),
+                })
+                if len(records) < page_limit:
+                    terminal_short_page = True
+                    break
+            except (ConnectionError, TimeoutError) as exc:
+                interrupted_reason = "BROKER_CONNECTION_INTERRUPTED"
+                break
+            except PermissionError as exc:
+                interrupted_reason = "PRACTICE_SESSION_OR_READ_ONLY_CHECK_FAILED"
+                break
+            except Exception as exc:
+                interrupted_reason = "HISTORY_PAGE_CAPTURE_FAILED"
+                break
+
+        if not capture_ids:
+            return {
+                "status": "SYNC_INTERRUPTED" if interrupted_reason else "SYNC_NO_DATA",
+                "reason": interrupted_reason or "NO_PAGE_CAPTURED",
+                "pages": page_summaries, "capture_ids": [],
+                "checkpoint_advanced": False, "read_only": True, "learning_eligible": False,
+            }
+        captures = [get_practice_history_capture(db, capture_id) for capture_id in capture_ids]
+        report = audit_history_pages(captures, broker_order_id_path=mapping.order_id)
+        checkpoint_advanced = False
+        if terminal_short_page and report["status"] == "PAGINATION_COMPLETE_READ_ONLY":
+            terminal_capture = captures[-1]
+            try:
+                state = save_incremental_sync_checkpoint(
+                    db, instrument_filter=instrument, page_limit=page_limit,
+                    capture_id=terminal_capture.capture_id,
+                    payload_sha256=terminal_capture.payload_sha256,
+                    broker_order_ids=list(dict.fromkeys(observed_ids)),
+                )
+                checkpoint_advanced = True
+            except ValueError:
+                interrupted_reason = "SYNC_CHECKPOINT_SCOPE_CONFLICT"
+        status_value = (
+            "SYNC_COMPLETE_READ_ONLY" if checkpoint_advanced
+            else "SYNC_INTERRUPTED" if interrupted_reason
+            else "SYNC_INCOMPLETE_PAGE_LIMIT_REACHED" if not terminal_short_page
+            else "SYNC_REVIEW_REQUIRED"
+        )
+        return {
+            "status": status_value,
+            "reason": interrupted_reason,
+            "pages": page_summaries,
+            "capture_ids": capture_ids,
+            "new_broker_order_ids": len(new_ids),
+            "known_broker_order_ids": len(known_ids),
+            "terminal_short_page_confirmed": terminal_short_page,
+            "pagination_audit": report,
+            "checkpoint_advanced": checkpoint_advanced,
+            "next_scan_starts_at_offset": 0,
+            "read_only": True,
+            "orders_mutated": False,
+            "learning_eligible": False,
+        }
+
     @application.get(
         "/api/v1/market/closed-position-history/sync-plan",
         dependencies=[Depends(verify_bearer_token)],
