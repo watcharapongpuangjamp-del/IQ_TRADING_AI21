@@ -130,7 +130,7 @@ class CripsyHistoryApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 502)
         self.assertEqual(
             response.json()["detail"],
-            "Cripsy closed-position history query failed.",
+            "Broker closed-position history query failed.",
         )
         self.assertNotIn("private upstream diagnostic", response.text)
 
