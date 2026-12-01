@@ -81,3 +81,16 @@ def test_missing_profile_is_rejected(db):
 def test_invalid_list_limit_is_rejected(db):
     with pytest.raises(ValueError):
         list_practice_history_captures(db, limit=0)
+
+
+def test_same_payload_on_different_page_is_a_distinct_capture(db):
+    first, _ = save_practice_history_capture(
+        db, response=response(), limit=25, offset=0, instrument=None
+    )
+    second, created = save_practice_history_capture(
+        db, response=response(), limit=25, offset=25, instrument=None
+    )
+    assert created is True
+    assert first.payload_sha256 == second.payload_sha256
+    assert first.capture_id != second.capture_id
+    assert second.requested_offset == 25
