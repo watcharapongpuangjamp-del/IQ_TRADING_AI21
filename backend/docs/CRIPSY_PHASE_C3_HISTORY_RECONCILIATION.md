@@ -181,3 +181,13 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - The worker is application-local and in-process, not a separate distributed scheduler. It runs while the API process is alive; a restart recovers queued/running jobs from SQL. No external queue, cloud database, or scheduler service is introduced.
 - All work remains Practice-only, read-only, with no order mutation and learning admission disabled. Job status is not proof of successful real-account connectivity; actual Practice validation remains outstanding.
 - Added API tests for authentication and missing-evidence rejection. Runtime tests, process-restart integration tests, and real Practice account verification remain outstanding.
+
+
+### C3.22 — Queue Claim and Retry Backoff Hardening
+
+- Added nullable `next_attempt_at` to the local sync-job model and an idempotent SQLite column migration for existing installations.
+- Worker selection ignores queued jobs until their retry time is due. Transient interruptions and unexpected worker exceptions use bounded exponential backoff (5, 10, then up to 300 seconds), capped at three attempts.
+- The conditional status update remains the atomic claim guard: only a worker that changes a row from QUEUED to RUNNING proceeds. Claim contention now yields briefly instead of spinning continuously.
+- Removed the unconditional startup reset of every RUNNING row because it could steal work from another live API process.
+- Enqueue conflict checks treat an all-instrument job as overlapping every instrument-specific job.
+- Lease-based recovery of genuinely abandoned RUNNING jobs, worker heartbeat, multi-process integration verification, and Pause/Resume/Cancel remain outstanding. Runtime tests and Practice-session validation have not been run here.
