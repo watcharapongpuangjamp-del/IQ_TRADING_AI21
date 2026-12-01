@@ -168,3 +168,16 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - This endpoint is a bounded, request-triggered worker, not a continuously running background scheduler. It performs no order submission or mutation, no learning admission, and no cloud persistence. The broker history call is read-only and Practice-only.
 - Automatic reconnect/retry and scheduled execution are not included yet. If the session disconnects or a page fails, the run returns an interrupted status and the next run restarts from offset zero, reusing idempotent local capture deduplication.
 - API tests cover authentication, invalid instrument rejection before broker access, and refusal to run without approved mapping evidence. Runtime execution and real Practice account verification remain outstanding.
+
+
+### C3.21 — Persistent Local Sync Queue and Background Worker
+
+- Added `PracticeHistorySyncJobModel` in local SQL with job ID, approved evidence reference, instrument scope, page limits, attempt counters, state, result JSON, timestamps, and last error.
+- Added authenticated `POST /api/v1/market/closed-position-history/sync-jobs` to enqueue a bounded job and `GET /api/v1/market/closed-position-history/sync-jobs/{job_id}` to inspect progress/result.
+- A single application-lifespan worker polls the local queue and executes the existing bounded read-only sync workflow. Jobs are persisted before execution and survive application restarts.
+- On startup, jobs left in `RUNNING` are returned to `QUEUED`; a resumed run starts from offset zero and uses existing immutable capture deduplication.
+- Transient `SYNC_INTERRUPTED` outcomes and unexpected worker exceptions are retried up to three attempts. Non-transient review/integrity outcomes fail closed and are not retried automatically.
+- Only one queued/running job per instrument filter is accepted to avoid concurrent offset scans for the same scope. Different instruments may be queued independently; the worker processes one job at a time.
+- The worker is application-local and in-process, not a separate distributed scheduler. It runs while the API process is alive; a restart recovers queued/running jobs from SQL. No external queue, cloud database, or scheduler service is introduced.
+- All work remains Practice-only, read-only, with no order mutation and learning admission disabled. Job status is not proof of successful real-account connectivity; actual Practice validation remains outstanding.
+- Added API tests for authentication and missing-evidence rejection. Runtime tests, process-restart integration tests, and real Practice account verification remain outstanding.
