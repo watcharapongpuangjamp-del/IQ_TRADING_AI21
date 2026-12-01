@@ -8,8 +8,10 @@ from app.connectors.history_reconciliation_inspector import build_capture_reconc
 def capture():
     raw = [{"oid": "br-1", "asset": "EURUSD-OTC", "opened": 100000, "expired": 160000}]
     profile = {"fields": [{"path": key} for key in ("oid", "asset", "opened", "expired")]}
+    payload_json = json.dumps(raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return SimpleNamespace(
         capture_id="phc_test",
+        payload_sha256=hashlib.sha256(payload_json.encode("utf-8")).hexdigest(),
         account_type="PRACTICE",
         raw_payload_json=json.dumps(raw),
         schema_profile_json=json.dumps(profile),
@@ -109,3 +111,41 @@ def test_inspector_rejects_evidence_from_another_schema_profile():
     report = build_capture_reconciliation(capture=capture(), evidence_snapshot=evidence, local_orders=[local_order()])
     assert report["status"] == "BLOCKED_SCHEMA_PROFILE_MISMATCH"
     assert report["results"] == []
+
+
+
+def test_inspector_blocks_tampered_capture_payload():
+    item = capture()
+    item.raw_payload_json = json.dumps([{"oid": "changed"}])
+    report = build_capture_reconciliation(capture=item, evidence_snapshot=snapshot(), local_orders=[local_order()])
+    assert report["status"] == "BLOCKED_CAPTURE_INTEGRITY"
+    assert report["results"] == []
+
+
+def test_inspector_blocks_conflicting_approval_flags():
+    evidence = snapshot(approved=True)
+    evidence_data = json.loads(evidence.evidence_json)
+    evidence_data["approved"] = False
+    evidence.evidence_json = json.dumps(evidence_data)
+    report = build_capture_reconciliation(capture=capture(), evidence_snapshot=evidence, local_orders=[local_order()])
+    assert report["status"] == "BLOCKED_EVIDENCE_INTEGRITY"
+    assert report["issues"] == ["EVIDENCE_APPROVAL_STATE_MISMATCH"]
+
+
+def test_validation_is_attached_by_broker_id_not_result_position():
+    item = capture()
+    raw = json.loads(item.raw_payload_json)
+    raw.append({"oid": "br-2", "asset": "EURUSD-OTC", "opened": 100000, "expired": 100000})
+    item.raw_payload_json = json.dumps(raw)
+    item.payload_sha256 = hashlib.sha256(
+        json.dumps(raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    report = build_capture_reconciliation(
+        capture=item,
+        evidence_snapshot=snapshot(),
+        local_orders=[local_order(order_id="local-1", broker_order_id="br-1")],
+    )
+    by_broker = {row["broker_order_id"]: row for row in report["results"]}
+    assert by_broker["br-1"]["validation_valid"] is True
+    assert by_broker["br-2"]["validation_valid"] is False
+    assert by_broker["br-2"]["validation_issues"] == ["EXPIRY_NOT_AFTER_OPEN"]
