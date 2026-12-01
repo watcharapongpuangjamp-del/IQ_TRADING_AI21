@@ -129,3 +129,17 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - Added tests for capture tampering, approval-state disagreement, validation-to-record association, and duplicate/missing-page summary counters.
 - This remains local, read-only processing. It does not prove that broker field semantics are authentic; source references still require independent operator verification.
 - Runtime tests and real Practice account capture have not yet been executed in this environment.
+
+
+## C3.18 — Pagination Integrity Audit
+
+- Added `audit_history_pages` to inspect locally captured Practice pages without calling the broker.
+- Pages are ordered by requested offset and checked for consistent limit/instrument filter, contiguous offsets, stored record count, Practice account type, and raw-payload SHA-256 integrity.
+- Broker Order IDs are extracted only through the explicitly reviewed mapping path from an approved, digest-verified mapping-evidence snapshot whose semantic review passes.
+- Duplicate Broker Order IDs across pages are reported with each capture ID and record index.
+- A short page confirms the terminal page. A final page containing exactly the requested limit is not assumed complete; the report requires another page or a short terminal page.
+- Added authenticated endpoint: `POST /api/v1/market/closed-position-history/pagination-audit?evidence_id={evidence_id}`, body `{"capture_ids":["phc_..."]}`. It accepts 1–200 previously captured page IDs and performs local-only inspection.
+- Report statuses: `PAGINATION_COMPLETE_READ_ONLY`, `PAGINATION_REVIEW_REQUIRED`, and explicit blocked states. Learning remains disabled and orders are never mutated.
+- Tests added for contiguous pages, terminal-page confirmation, offset gaps, cross-page duplicates, payload tampering, inconsistent page filters, missing IDs, and API input/authentication.
+- Important limitation: this is offset-based completeness checking. It does not establish that the broker's history endpoint provides a stable snapshot while new trades are closing; repeated pulls over a changing history window may still require a later reconciliation pass.
+- Runtime test execution and a real Practice history capture remain outstanding.
