@@ -3,7 +3,7 @@ import asyncio
 import csv
 import io
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hmac
 import re
 import time
@@ -166,12 +166,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         try:
             seed_initial_records(db)
             from app.models import PracticeHistorySyncJobModel
-            # Recover jobs interrupted by a process restart. The worker always restarts
-            # from offset zero and relies on immutable capture deduplication.
-            db.query(PracticeHistorySyncJobModel).filter(
-                PracticeHistorySyncJobModel.status == "RUNNING"
-            ).update({"status": "QUEUED", "last_error": "RECOVERED_AFTER_PROCESS_RESTART"})
-            db.commit()
+            # Do not reset RUNNING jobs on startup: another API process may own them.
         finally:
             db.close()
 
@@ -183,7 +178,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                     from app.models import PracticeHistorySyncJobModel
                     job = db.scalar(
                         select(PracticeHistorySyncJobModel)
-                        .where(PracticeHistorySyncJobModel.status == "QUEUED")
+                        .where(
+                            PracticeHistorySyncJobModel.status == "QUEUED",
+                            or_(PracticeHistorySyncJobModel.next_attempt_at.is_(None), PracticeHistorySyncJobModel.next_attempt_at <= datetime.now(timezone.utc)),
+                        )
                         .order_by(PracticeHistorySyncJobModel.created_at.asc())
                         .limit(1)
                     )
@@ -207,6 +205,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                         db.commit()
                         if claimed.rowcount != 1:
                             job = None
+                            await asyncio.sleep(1)
                             continue
                         db.refresh(job)
                         try:
@@ -222,12 +221,16 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                             if result_status == "SYNC_COMPLETE_READ_ONLY":
                                 job.status = "COMPLETED"
                                 job.last_error = ""
+                                job.next_attempt_at = None
                             elif result_status == "SYNC_INTERRUPTED" and job.attempts < job.max_attempts:
                                 job.status = "QUEUED"
                                 job.last_error = str(result.get("reason") or "SYNC_INTERRUPTED")[:256]
+                                delay_seconds = min(300, 5 * (2 ** max(0, job.attempts - 1)))
+                                job.next_attempt_at = datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
                             else:
                                 job.status = "FAILED"
                                 job.last_error = str(result.get("reason") or result_status or "SYNC_NOT_COMPLETED")[:256]
+                                job.next_attempt_at = None
                             if job.status in {"COMPLETED", "FAILED"}:
                                 job.completed_at = datetime.now(timezone.utc)
                             job.updated_at = datetime.now(timezone.utc)
@@ -238,6 +241,11 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                             if job is not None:
                                 job.last_error = type(exc).__name__[:256]
                                 job.status = "QUEUED" if job.attempts < job.max_attempts else "FAILED"
+                                if job.status == "QUEUED":
+                                    delay_seconds = min(300, 5 * (2 ** max(0, job.attempts - 1)))
+                                    job.next_attempt_at = datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
+                                else:
+                                    job.next_attempt_at = None
                                 job.updated_at = datetime.now(timezone.utc)
                                 if job.status == "FAILED":
                                     job.completed_at = datetime.now(timezone.utc)
