@@ -137,3 +137,82 @@ class CripsyHistoryApiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_capture_endpoint_persists_practice_payload_locally(self):
+        app, connector = self.make_app()
+        payload = {
+            "account_type": "PRACTICE", "history_supported": True, "read_only": True,
+            "records": [{"id": "p-1", "symbol": "EURUSD-OTC"}],
+            "schema_profile": {"fields": [{"path": "id", "types": {"string": 1}}]},
+        }
+        with (
+            patch.object(connector, "connect", new=AsyncMock(return_value=True)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            patch.object(connector, "get_closed_position_history", new=AsyncMock(return_value=payload)),
+            TestClient(app) as client,
+        ):
+            response = client.post(
+                "/api/v1/market/closed-position-history/captures?limit=10&offset=0",
+                headers={"Authorization": "Bearer test-api-token"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["account_type"], "PRACTICE")
+        self.assertEqual(response.json()["record_count"], 1)
+
+    def test_capture_endpoint_rejects_real_account_payload(self):
+        app, connector = self.make_app()
+        payload = {
+            "account_type": "REAL", "history_supported": True, "read_only": True,
+            "records": [{"id": "real-1"}], "schema_profile": {"fields": []},
+        }
+        with (
+            patch.object(connector, "connect", new=AsyncMock(return_value=True)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            patch.object(connector, "get_closed_position_history", new=AsyncMock(return_value=payload)),
+            TestClient(app) as client,
+        ):
+            response = client.post(
+                "/api/v1/market/closed-position-history/captures",
+                headers={"Authorization": "Bearer test-api-token"},
+            )
+        self.assertEqual(response.status_code, 403)
+
+    def test_capture_inspector_and_exports(self):
+        app, connector = self.make_app()
+        payload = {
+            "account_type": "PRACTICE", "history_supported": True, "read_only": True,
+            "records": [{"id": "p-1", "symbol": "EURUSD-OTC", "extra": {"x": 1}}],
+            "schema_profile": {
+                "fields": [{"path": "id", "types": {"string": 1}}],
+                "candidate_identifier_fields": ["id"],
+                "candidate_open_time_fields": [],
+                "candidate_expiry_fields": [],
+                "candidate_settlement_fields": [],
+            },
+        }
+        with (
+            patch.object(connector, "connect", new=AsyncMock(return_value=True)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            patch.object(connector, "get_closed_position_history", new=AsyncMock(return_value=payload)),
+            TestClient(app) as client,
+        ):
+            headers = {"Authorization": "Bearer test-api-token"}
+            created = client.post("/api/v1/market/closed-position-history/captures", headers=headers)
+            capture_id = created.json()["capture_id"]
+            inspected = client.get(f"/api/v1/market/closed-position-history/captures/{capture_id}/inspect", headers=headers)
+            exported_json = client.get(f"/api/v1/market/closed-position-history/captures/{capture_id}/export?format=json", headers=headers)
+            exported_csv = client.get(f"/api/v1/market/closed-position-history/captures/{capture_id}/export?format=csv", headers=headers)
+        self.assertEqual(inspected.status_code, 200)
+        self.assertEqual(inspected.json()["candidate_identifier_fields"], ["id"])
+        self.assertFalse(inspected.json()["schema_verified"])
+        self.assertEqual(exported_json.status_code, 200)
+        self.assertIn('"id": "p-1"', exported_json.text)
+        self.assertEqual(exported_csv.status_code, 200)
+        self.assertIn("EURUSD-OTC", exported_csv.text)
+
+    def test_capture_endpoints_require_bearer_token(self):
+        app, connector = self.make_app()
+        with TestClient(app) as client:
+            response = client.post("/api/v1/market/closed-position-history/captures")
+        self.assertEqual(response.status_code, 401)
