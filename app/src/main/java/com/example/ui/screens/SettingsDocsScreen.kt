@@ -74,6 +74,7 @@ import com.example.model.PracticeSessionState
 import com.example.model.RiskPolicy
 import com.example.model.SystemDiagnosticsReport
 import com.example.model.UserProfile
+import com.example.ui.components.AppUpdateCard
 import com.example.ui.components.DiagnosticsLiveGatePanel
 import com.example.ui.theme.LocalTradingColors
 import java.text.SimpleDateFormat
@@ -218,6 +219,8 @@ fun SettingsDocsScreen(
                     )
                 }
             } else {
+        item { AppUpdateCard() }
+
         // 0. Practice Account & Session Management Card
         item {
             Surface(

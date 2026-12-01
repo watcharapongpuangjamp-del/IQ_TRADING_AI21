@@ -364,7 +364,9 @@ private fun LocalTradingShell(
                                 onReconcileOrders = { viewModel.reconcileBackendOrders() },
                                 selectableMlModels = selectableMlModels,
                                 selectedMlModelId = selectedMlModelId,
-                                onSelectMlModel = viewModel::selectActiveMlModel
+                                onSelectMlModel = viewModel::selectActiveMlModel,
+                                onSetTerminalLogLevel = viewModel::setTerminalLogLevel,
+                                onClearTerminalLogs = viewModel::clearTerminalLogs
                             )
                         }
                         composable(NavRoutes.STRATEGY) {

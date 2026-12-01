@@ -47,6 +47,7 @@ class OrderRecordModel(Base):
     mode: Mapped[str] = mapped_column(String(20), nullable=False)
     amount: Mapped[float] = mapped_column(Float, nullable=False)
     payout_rate: Mapped[float] = mapped_column(Float, default=0.85, nullable=False)
+    expiry_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     entry_price: Mapped[float] = mapped_column(Float, nullable=False)
     exit_price: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)

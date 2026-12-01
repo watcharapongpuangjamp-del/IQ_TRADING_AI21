@@ -124,6 +124,19 @@ data class LocalDailySummaryEntity(
     val updatedAtMillis: Long
 )
 
+@Entity(tableName = "pending_iq_practice_orders")
+data class PendingIqPracticeOrderEntity(
+    @PrimaryKey val localTradeId: String,
+    val userId: String,
+    val brokerOrderId: String,
+    val instrument: String,
+    val direction: String,
+    val amount: Double,
+    val entryPrice: Double,
+    val expiresAtSec: Long,
+    val createdAtMillis: Long
+)
+
 @Dao
 interface TradingDao {
     // --- Candles ---
@@ -190,6 +203,21 @@ interface TradingDao {
         pnl: Double
     )
 
+    // --- Durable IQ Option Practice pending orders ---
+    @Query(
+        "SELECT p.* FROM pending_iq_practice_orders p " +
+            "LEFT JOIN local_trade_logs t ON t.tradeId = p.localTradeId " +
+            "WHERE p.userId = :userId AND (t.tradeId IS NULL OR t.status IN ('OPEN', 'PENDING', 'UNKNOWN')) " +
+            "ORDER BY p.createdAtMillis ASC"
+    )
+    suspend fun getPendingIqPracticeOrders(userId: String): List<PendingIqPracticeOrderEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPendingIqPracticeOrder(order: PendingIqPracticeOrderEntity)
+
+    @Query("DELETE FROM pending_iq_practice_orders WHERE localTradeId = :localTradeId")
+    suspend fun deletePendingIqPracticeOrder(localTradeId: String)
+
     // --- Daily P&L Summaries ---
     @Query("SELECT * FROM local_daily_summaries WHERE userId = :userId ORDER BY dateKey DESC LIMIT 60")
     fun observeDailySummaries(userId: String): Flow<List<LocalDailySummaryEntity>>
@@ -208,9 +236,10 @@ interface TradingDao {
         LocalUserProfileEntity::class,
         LocalStrategyConfigEntity::class,
         LocalRiskPolicyEntity::class,
-        LocalDailySummaryEntity::class
+        LocalDailySummaryEntity::class,
+        PendingIqPracticeOrderEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class TradingDatabase : RoomDatabase() {
@@ -346,6 +375,27 @@ abstract class TradingDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pending_iq_practice_orders` (
+                        `localTradeId` TEXT NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `brokerOrderId` TEXT NOT NULL,
+                        `instrument` TEXT NOT NULL,
+                        `direction` TEXT NOT NULL,
+                        `amount` REAL NOT NULL,
+                        `entryPrice` REAL NOT NULL,
+                        `expiresAtSec` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`localTradeId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: TradingDatabase? = null
 
@@ -356,7 +406,7 @@ abstract class TradingDatabase : RoomDatabase() {
                     TradingDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

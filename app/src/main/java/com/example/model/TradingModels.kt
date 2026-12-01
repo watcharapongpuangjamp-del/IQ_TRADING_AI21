@@ -21,7 +21,7 @@ enum class TradeDirection {
 }
 
 enum class TradeStatus {
-    OPEN, WON, LOST, REJECTED, CANCELLED, PENDING, FAILED, UNKNOWN;
+    OPEN, WON, LOST, DRAW, REJECTED, CANCELLED, PENDING, FAILED, UNKNOWN;
 
     companion object {
         fun safeValueOf(raw: String?): TradeStatus =
@@ -30,6 +30,7 @@ enum class TradeStatus {
         fun toNormalizedStatus(raw: String?): String = when (safeValueOf(raw)) {
             WON -> WON.name
             LOST -> LOST.name
+            DRAW -> DRAW.name
             REJECTED -> REJECTED.name
             CANCELLED, FAILED -> CANCELLED.name
             OPEN, PENDING, UNKNOWN -> OPEN.name
@@ -70,7 +71,7 @@ enum class Timeframe(val code: String, val defaultExpirySec: Int) {
 }
 
 enum class TradingInvestmentMode(val code: String, val labelTh: String, val description: String) {
-    BLITZ("BLITZ", "Blitz (60s Turbo)", "Turbo expiry ที่ระบบรองรับในขณะนี้: 60 วินาที"),
+    BLITZ("BLITZ", "Blitz / Turbo (รอบนาที)", "เป้าหมาย 60 วินาที แต่ Broker จัดเวลาหมดอายุตามรอบนาที ระยะจริงอาจประมาณ 30–90 วินาที"),
     BINARY("BINARY", "Binary Options", "ออปชันมาตรฐาน กำหนดเวลาหมดอายุชัดเจน"),
     DIGITAL("DIGITAL", "Digital Options", "ออปชันพรีเมียม สไตรค์ไพรซ์ยืดหยุ่น กำไรสูง"),
     FUTURE("FUTURE", "FX / CFD / Futures", "สัญญาซื้อขายล่วงหน้าและฟอเร็กซ์ระยะกลางถึงยาว");
@@ -186,8 +187,9 @@ data class DailyPnLSummary(
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L
 ) {
+    // Draws are neutral outcomes and must not dilute the decisive-trade win rate.
     val winRate: Double
-        get() = if (totalTrades > 0) (wins.toDouble() / totalTrades.toDouble()) * 100.0 else 0.0
+        get() = if (wins + losses > 0) (wins.toDouble() / (wins + losses).toDouble()) * 100.0 else 0.0
 }
 
 data class Candle(

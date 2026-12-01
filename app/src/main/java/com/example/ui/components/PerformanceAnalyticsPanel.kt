@@ -84,7 +84,7 @@ fun PerformanceAnalyticsPanel(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "SIM ${report.simulationSummary.totalTrades} ไม้ | LIVE ${report.liveSummary.totalTrades} ไม้",
+                        text = "SIM ${report.simulationSummary.totalTrades} ไม้ | PRACTICE แยกดูได้ | LIVE ${report.liveSummary.totalTrades} ไม้",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -98,6 +98,7 @@ fun PerformanceAnalyticsPanel(
             ) {
                 listOf(
                     "SIMULATION" to "SIMULATION",
+                    "DEMO" to "PRACTICE",
                     "LIVE" to "LIVE",
                     "ALL" to "All (Labeled)"
                 ).forEach { (key, label) ->

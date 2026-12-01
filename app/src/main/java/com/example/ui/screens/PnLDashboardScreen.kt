@@ -494,6 +494,7 @@ fun PnLDashboardScreen(
                 val statusColor = when (statusEnum) {
                     TradeStatus.WON -> tradingColors.bullish
                     TradeStatus.LOST, TradeStatus.REJECTED, TradeStatus.FAILED -> tradingColors.bearish
+                    TradeStatus.DRAW -> tradingColors.warning
                     TradeStatus.OPEN -> tradingColors.cyan
                     TradeStatus.CANCELLED, TradeStatus.PENDING, TradeStatus.UNKNOWN -> tradingColors.warning
                 }

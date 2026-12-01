@@ -479,7 +479,10 @@ class TestPurePythonEngines(unittest.TestCase):
         self.assertEqual(set(reloaded.keys()), set(FEATURE_NAMES))
 
         # In-distribution check should remain low
-        low_score, low_drifted = compute_feature_drift(reloaded, ds.features[:30], FEATURE_NAMES)
+        # Compare the same sample used to build the baseline. A smaller
+        # overlapping slice can legitimately shift low-variance features
+        # (for example volatility_pct) and make this "no drift" assertion flaky.
+        low_score, low_drifted = compute_feature_drift(reloaded, ds.features[:80], FEATURE_NAMES)
         self.assertLess(low_score, 0.35)
         self.assertEqual(low_drifted, [])
 

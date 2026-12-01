@@ -517,6 +517,13 @@ class TradingEnginesUnitTest {
     }
 
     @Test
+    fun selectedTimeframe_defaultExpiry_isOneToOneInSeconds() {
+        assertEquals(60, com.example.model.Timeframe.M1.defaultExpirySec)
+        assertEquals(300, com.example.model.Timeframe.M5.defaultExpirySec)
+        assertEquals(900, com.example.model.Timeframe.M15.defaultExpirySec)
+    }
+
+    @Test
     fun phase8_performanceAnalyticsEngine_isolatesSimVsLive_andComputesBreakdowns() {
         val baseTime = 1_700_000_000_000L
         val trades = listOf(
@@ -557,6 +564,18 @@ class TradingEnginesUnitTest {
                 createdAtMillis = baseTime + 3_000L
             ),
             com.example.model.TradeRecord(
+                id = "practice_1",
+                instrument = "EUR/USD (OTC)",
+                timeframe = "1m",
+                mode = "DEMO",
+                amount = 25.0,
+                status = "WON",
+                pnl = 21.25,
+                strategyName = "EMA-RSI Momentum",
+                marketRegime = "SIDEWAYS",
+                createdAtMillis = baseTime + 3_500L
+            ),
+            com.example.model.TradeRecord(
                 id = "live_1",
                 instrument = "BTC/USD",
                 timeframe = "15m",
@@ -589,9 +608,14 @@ class TradingEnginesUnitTest {
         assertEquals(1, liveReport.activeSummary.totalTrades)
         assertEquals(42.5, liveReport.activeSummary.netPnl, 1e-6)
 
+        val practiceReport = com.example.engine.PerformanceAnalyticsEngine.buildReport(trades, "DEMO")
+        assertEquals("DEMO", practiceReport.activeSummary.mode)
+        assertEquals(1, practiceReport.activeSummary.totalTrades)
+        assertEquals(21.25, practiceReport.activeSummary.netPnl, 1e-6)
+
         val allReport = com.example.engine.PerformanceAnalyticsEngine.buildReport(trades, "ALL")
         assertEquals("ALL (LABELED)", allReport.activeSummary.mode)
-        assertEquals(4, allReport.activeSummary.totalTrades)
+        assertEquals(5, allReport.activeSummary.totalTrades)
     }
 
     @Test
@@ -1129,6 +1153,19 @@ class TradingEnginesUnitTest {
         assertEquals(3, typeTurbo)
         assertEquals(1_700_000_100L, expCutoff)
 
+        // Minute-aligned Turbo expiry is not a guaranteed 60-second holding period.
+        // Validate the broker cutoff behavior across every second in a minute.
+        for (second in 0L..59L) {
+            val now = 1_700_000_000L + second
+            val (expiry, optionType) = codec.computeExpirationTimestamp(now, 60)
+            assertEquals(3, optionType)
+            val actualExpectedDuration = expiry - now
+            assertTrue(
+                "Turbo duration must reflect minute alignment at second=$second",
+                actualExpectedDuration in 30L..90L
+            )
+        }
+
         val (expNextMin, typeTurbo2) = codec.computeExpirationTimestamp(1_700_000_000L, 60)
         assertEquals(3, typeTurbo2)
         assertEquals(1_700_000_040L, expNextMin)
@@ -1138,7 +1175,61 @@ class TradingEnginesUnitTest {
         assertEquals(0L, expBinary % 900L)
         assertTrue(expBinary - 1_700_000_010L >= 300L)
 
+        // Binary expiry is aligned to broker quarter-hour slots with a 13-minute
+        // minimum lead in this implementation; it is not a fixed 15-minute duration.
+        for (second in 0L..59L) {
+            val now = 1_700_000_000L + second
+            val (expiry, optionType) = codec.computeExpirationTimestamp(now, 900)
+            assertEquals(1, optionType)
+            assertEquals(0L, expiry % 900L)
+            assertTrue(
+                "Binary remaining duration must follow the broker-aligned 13-28 minute window",
+                (expiry - now) in 780L..1680L
+            )
+        }
+
         assertEquals(listOf(1, 76), codec.candidateActiveIds("EUR/USD"))
+
+        // Binary execution must fail closed for unverified durations.
+        for (unsupportedDuration in listOf(60, 300)) {
+            val failure = runCatching {
+                codec.selectDurationSeconds(
+                    mode = com.example.model.TradingInvestmentMode.BINARY,
+                    preferredDurationSeconds = unsupportedDuration,
+                    confidenceScore = 74,
+                    marketRegime = "TRENDING_DOWN"
+                )
+            }.exceptionOrNull()
+            assertTrue(
+                "Unsupported Binary duration $unsupportedDuration must throw IllegalArgumentException",
+                failure is IllegalArgumentException
+            )
+        }
+        val selectedDuration = codec.selectDurationSeconds(
+            mode = com.example.model.TradingInvestmentMode.BINARY,
+            preferredDurationSeconds = 900,
+            confidenceScore = 74,
+            marketRegime = "TRENDING_DOWN"
+        )
+        assertEquals(900, selectedDuration)
+        assertEquals(
+            900,
+            codec.requestedExpirySecondsForMode(
+                com.example.model.TradingInvestmentMode.BINARY,
+                selectedDuration
+            )
+        )
+
+        for (deferredMode in listOf(
+            com.example.model.TradingInvestmentMode.BLITZ,
+            com.example.model.TradingInvestmentMode.DIGITAL,
+            com.example.model.TradingInvestmentMode.FUTURE
+        )) {
+            val rejected = runCatching {
+                codec.requestedExpirySecondsForMode(deferredMode, 900)
+            }.isFailure
+            assertTrue("Deferred mode ${deferredMode.name} must be blocked in Phase C1", rejected)
+        }
     }
 }
 
@@ -1149,6 +1240,7 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
     val trades = mutableMapOf<String, com.example.data.local.LocalTradeCacheEntity>()
     private val summaries = mutableMapOf<String, com.example.data.local.LocalDailySummaryEntity>()
     private val candles = mutableListOf<com.example.data.local.CachedCandleEntity>()
+    private val pendingIqOrders = mutableMapOf<String, com.example.data.local.PendingIqPracticeOrderEntity>()
 
     override fun observeCandles(instrument: String, timeframe: String) =
         kotlinx.coroutines.flow.flowOf(candles.filter { it.instrument == instrument && it.timeframe == timeframe })
@@ -1198,6 +1290,17 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
     override suspend fun updateTradeSettlement(tradeId: String, exitPrice: Double, status: String, pnl: Double) {
         val current = trades[tradeId] ?: return
         trades[tradeId] = current.copy(exitPrice = exitPrice, status = status, pnl = pnl)
+    }
+
+    override suspend fun getPendingIqPracticeOrders(userId: String) =
+        pendingIqOrders.values.filter { it.userId == userId }
+
+    override suspend fun upsertPendingIqPracticeOrder(order: com.example.data.local.PendingIqPracticeOrderEntity) {
+        pendingIqOrders[order.localTradeId] = order
+    }
+
+    override suspend fun deletePendingIqPracticeOrder(localTradeId: String) {
+        pendingIqOrders.remove(localTradeId)
     }
 
     override fun observeDailySummaries(userId: String) =

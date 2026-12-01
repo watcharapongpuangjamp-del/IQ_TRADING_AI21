@@ -9,6 +9,7 @@ import com.example.data.remote.BrokerAssetStatusDto
 import com.example.data.remote.BrokerPayoutDto
 import com.example.data.remote.BrokerTickDto
 import com.example.data.remote.IqOptionAuthOutcome
+import com.example.data.remote.IqOptionProtocolCodec
 import com.example.data.remote.IqOptionDirectClient
 import com.example.data.remote.IqOptionSettlement
 import com.example.data.remote.MarketIntelligenceResponseDto
@@ -90,6 +91,21 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+enum class TerminalLogLevel(val priority: Int, val label: String) {
+    DEBUG(0, "DEBUG"),
+    INFO(1, "INFO"),
+    WARNING(2, "WARN"),
+    ERROR(3, "ERROR")
+}
+
+data class TerminalLogEntry(
+    val id: Long,
+    val timestampMillis: Long,
+    val level: TerminalLogLevel,
+    val source: String,
+    val message: String
+)
+
 sealed interface LocalUiState<out T> {
     data object Loading : LocalUiState<Nothing>
     data class Success<T>(val data: T) : LocalUiState<T>
@@ -132,7 +148,9 @@ data class TerminalUiState(
     val cripsyMarketLoading: Boolean = false,
     val cripsyMarketError: String? = null,
     val cripsyMarketUpdatedAtMillis: Long? = null,
-    val lastDriftReport: MlDriftReport? = null
+    val lastDriftReport: MlDriftReport? = null,
+    val terminalLogs: List<TerminalLogEntry> = emptyList(),
+    val terminalLogLevel: TerminalLogLevel = TerminalLogLevel.DEBUG
 )
 
 class TradingViewModel(
@@ -159,6 +177,7 @@ class TradingViewModel(
 
     private val simEngine = MarketSimulationEngine()
     private val pendingIqTrades = ConcurrentHashMap<String, PendingIqTradeMeta>()
+    private val iqSettlementWatchJobs = ConcurrentHashMap<String, Job>()
     private val _terminalState = MutableStateFlow(TerminalUiState())
     val terminalState: StateFlow<TerminalUiState> = _terminalState.asStateFlow()
 
@@ -312,6 +331,36 @@ class TradingViewModel(
             localRepository.ensureUserBootstrap(currentUserId, userDisplayName, userEmail)
                 .onFailure { _snackbarMessage.value = "เตรียมฐานข้อมูล SQLite เริ่มต้นไม่สำเร็จ: ${it.localizedMessage}" }
 
+            localRepository.loadPendingIqPracticeOrders(currentUserId)
+                .onSuccess { savedOrders ->
+                    savedOrders.forEach { saved ->
+                        val meta = PendingIqTradeMeta(
+                            localTradeId = saved.localTradeId,
+                            brokerOrderId = saved.brokerOrderId,
+                            instrument = saved.instrument,
+                            direction = TradeDirection.safeValueOf(saved.direction),
+                            amount = saved.amount,
+                            entryPrice = saved.entryPrice,
+                            expiresAtSec = saved.expiresAtSec
+                        )
+                        pendingIqTrades[saved.localTradeId] = meta
+                    }
+                    _terminalState.update {
+                        it.copy(
+                            unresolvedOrdersCount = pendingIqTrades.size,
+                            lastOrderLifecycleState = if (pendingIqTrades.isNotEmpty()) OrderLifecycleState.UNKNOWN else it.lastOrderLifecycleState,
+                            lastOrderFeedback = if (pendingIqTrades.isNotEmpty()) "กู้คืนออเดอร์ IQ Option Practice ที่ยังไม่ทราบผล ${pendingIqTrades.size} รายการ — ต้อง Reconcile กับ Broker ก่อนดำเนินการต่อ" else it.lastOrderFeedback
+                        )
+                    }
+                    if (savedOrders.isNotEmpty()) {
+                        appendTerminalLog(TerminalLogLevel.WARNING, "PENDING_RECOVERY", "Restored ${savedOrders.size} unresolved IQ Option Practice orders from local SQLite; no new order was submitted")
+                        resumePendingIqSettlementWatchers()
+                    }
+                }
+                .onFailure {
+                    appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_RECOVERY", "Unable to restore pending orders from SQLite: ${it.localizedMessage}")
+                }
+
             val savedSession = runCatching { credentialVault.practiceSessionFlow.first() }.getOrNull()
             if (savedSession != null && savedSession.isAuthenticated && savedSession.rememberSession) {
                 when (savedSession.connectionMode) {
@@ -381,6 +430,7 @@ class TradingViewModel(
                                         statusDetail = statusMsg,
                                         isRealBrokerSession = true
                                     )
+                                    resumePendingIqSettlementWatchers()
                                     startMarketStream()
                                 }
                                 is IqOptionAuthOutcome.RequiresTwoFactor -> {
@@ -419,6 +469,7 @@ class TradingViewModel(
     }
 
     fun refreshCripsyMarketData() {
+        appendTerminalLog(TerminalLogLevel.INFO, "MARKET", "Refreshing Cripsy market snapshot")
         viewModelScope.launch {
             val health = _backendHealth.value
             if (!health.connected || !health.connectorName.contains("cripsy", ignoreCase = true)) {
@@ -429,7 +480,7 @@ class TradingViewModel(
             if (!backendClient.isValidHttpUrl(settings.backendBaseUrl)) return@launch
             val token = credentialVault.getBackendToken()
             val instrument = _terminalState.value.selectedInstrument
-            val expiry = _terminalState.value.selectedTimeframe.defaultExpirySec
+            val expiry = IqOptionProtocolCodec.BINARY_CONTRACT_EXPIRY_SECONDS
             _terminalState.update {
                 it.copy(
                     cripsyMarketLoading = true,
@@ -471,12 +522,19 @@ class TradingViewModel(
                         cripsyMarketUpdatedAtMillis = System.currentTimeMillis()
                     )
                 }
+                appendTerminalLog(
+                    TerminalLogLevel.INFO,
+                    "MARKET",
+                    "Cripsy snapshot updated: ${assets.size} assets; ${status?.status ?: "status unavailable"}; ${ticks.size} ticks"
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                val message = error.localizedMessage ?: "Cripsy market data request failed."
                 _terminalState.update {
-                    it.copy(cripsyMarketLoading = false, cripsyMarketError = error.localizedMessage ?: "Cripsy market data request failed.")
+                    it.copy(cripsyMarketLoading = false, cripsyMarketError = message)
                 }
+                appendTerminalLog(TerminalLogLevel.ERROR, "MARKET", "Cripsy refresh failed: $message")
             }
         }
     }
@@ -513,13 +571,9 @@ class TradingViewModel(
         }
         viewModelScope.launch {
             val current = activeStrategy()
-            if (current.timeframe != timeframe.code || current.expirySeconds != timeframe.defaultExpirySec) {
-                localRepository.saveStrategy(
-                    current.copy(
-                        timeframe = timeframe.code,
-                        expirySeconds = timeframe.defaultExpirySec
-                    )
-                )
+            val binaryContractExpiry = IqOptionProtocolCodec.BINARY_CONTRACT_EXPIRY_SECONDS
+            if (current.timeframe != timeframe.code) {
+                localRepository.saveStrategy(current.copy(timeframe = timeframe.code))
             }
         }
         startMarketStream()
@@ -527,19 +581,17 @@ class TradingViewModel(
     }
 
     fun selectTradingInvestmentMode(mode: TradingInvestmentMode) {
-        _terminalState.update { it.copy(tradingInvestmentMode = mode) }
+        if (mode != TradingInvestmentMode.BINARY) {
+            _terminalState.update { it.copy(tradingInvestmentMode = TradingInvestmentMode.BINARY) }
+            _snackbarMessage.value = "ขณะนี้เปิดเฉพาะ Classic Binary; โหมดอื่นจะพัฒนาภายหลัง"
+            return
+        }
+        _terminalState.update { it.copy(tradingInvestmentMode = TradingInvestmentMode.BINARY) }
         viewModelScope.launch {
             val current = activeStrategy()
-            val newExpiry = when (mode) {
-                // The verified Turbo expiry calculator is minute-aligned; do not request an unverified 30s expiry.
-                TradingInvestmentMode.BLITZ -> 60
-                TradingInvestmentMode.BINARY -> 60
-                TradingInvestmentMode.DIGITAL -> 300
-                TradingInvestmentMode.FUTURE -> 900
-            }
-            localRepository.saveStrategy(current.copy(expirySeconds = newExpiry))
+            // Investment mode changes must not overwrite the user-configured Duration.
+            localRepository.saveStrategy(current)
         }
-        _snackbarMessage.value = "เปลี่ยนโหมดการลงทุนเป็น ${mode.labelTh} แล้ว"
     }
 
     private fun startMarketStream() {
@@ -563,6 +615,7 @@ class TradingViewModel(
                         savedPassword = credentialVault.getPracticePassword()
                     )
                     if (reconn is IqOptionAuthOutcome.Success) {
+                        resumePendingIqSettlementWatchers()
                         localRepository.updateUserBalanceAndMode(
                             userId = currentUserId,
                             newBalance = reconn.balanceInfo.amount,
@@ -589,6 +642,7 @@ class TradingViewModel(
                 currentSession.isAuthenticated &&
                 iqOptionClient.isConnected
             ) {
+                resumePendingIqSettlementWatchers()
                 val iqCandlesRes = iqOptionClient.fetchCandles(instrument, tf.defaultExpirySec, 120)
                 if (iqCandlesRes.isSuccess) {
                     val iqCandles = iqCandlesRes.getOrThrow()
@@ -1270,14 +1324,31 @@ class TradingViewModel(
     // --- Execution Lifecycle ---
 
     fun executeManualOrder(requestedDirection: TradeDirection? = null) {
+        appendTerminalLog(
+            TerminalLogLevel.INFO,
+            "MANUAL",
+            "Manual request: ${requestedDirection?.name ?: "AI CYCLE"}"
+        )
         viewModelScope.launch { runTradePipeline(forcedDirection = requestedDirection, isAuto = false) }
     }
 
     private suspend fun runTradePipeline(forcedDirection: TradeDirection?, isAuto: Boolean) {
         if (_terminalState.value.isOrderInFlight) return
-        if (_backendHealth.value.connected && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
-            finishPipeline(ExecutionStage.IDLE, "Cripsy Practice Market Terminal เป็นโหมด READ-ONLY — ปิดการส่งคำสั่งทุกชนิด")
-            return
+        val isCripsyPractice = _backendHealth.value.connected &&
+            _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)
+        if (isCripsyPractice) {
+            val session = practiceSession.value
+            if (!session.isAuthenticated || !session.connected ||
+                !session.accountType.equals("PRACTICE", ignoreCase = true) ||
+                session.connectionMode != PracticeConnectionMode.HYBRID_BACKEND
+            ) {
+                finishPipeline(ExecutionStage.IDLE, "Cripsy Practice ยังไม่ยืนยันบัญชี Practice — ปิดคำสั่งซื้อขาย")
+                return
+            }
+            if (isAuto) {
+                finishPipeline(ExecutionStage.IDLE, "Cripsy Phase C1 เปิดเฉพาะ Manual Trade; Auto Trade ยังปิดอยู่")
+                return
+            }
         }
         _terminalState.update { it.copy(isOrderInFlight = true, executionStage = ExecutionStage.MARKET_DATA) }
 
@@ -1343,13 +1414,34 @@ class TradingViewModel(
                 ?: SUPPORTED_INSTRUMENTS.first()
             val entryPrice = candles.last().close
             val investmentMode = _terminalState.value.tradingInvestmentMode
-            val executionExpirySeconds = when (investmentMode) {
-                TradingInvestmentMode.BLITZ -> 60
-                TradingInvestmentMode.BINARY -> 360
-                TradingInvestmentMode.DIGITAL -> 300
-                TradingInvestmentMode.FUTURE -> 900
+            if (investmentMode != TradingInvestmentMode.BINARY) {
+                finishPipeline(
+                    ExecutionStage.IDLE,
+                    "Phase C1 เปิดเฉพาะ Classic Binary; โหมดอื่นยังไม่อนุญาตให้ส่งคำสั่ง"
+                )
+                return
             }
+            // AI Duration policy is separate from chart timeframe. The current
+            // Phase C1 Classic Binary executor has one verified broker duration (900s).
+            // Short Turbo durations remain blocked until their executor/settlement path is verified.
+            val analysisTimeframe = _terminalState.value.selectedTimeframe
+            val preferredDurationSeconds = strategy.expirySeconds
+            val executionExpirySeconds = IqOptionProtocolCodec.selectDurationSeconds(
+                mode = investmentMode,
+                preferredDurationSeconds = preferredDurationSeconds,
+                confidenceScore = currentSignal.confidenceScore,
+                marketRegime = currentSignal.regime.name
+            )
+            val verifiedExpirySeconds = IqOptionProtocolCodec.requestedExpirySecondsForMode(
+                mode = investmentMode,
+                selectedExpirySeconds = executionExpirySeconds
+            )
 
+            appendTerminalLog(
+                TerminalLogLevel.INFO,
+                "DURATION",
+                "AI duration policy: analysis_tf=${analysisTimeframe.code}, preferred_duration=${preferredDurationSeconds}s, selected_duration=${verifiedExpirySeconds}s, broker_supported=${IqOptionProtocolCodec.supportedDurationsForMode(investmentMode).joinToString()}s, confidence=${currentSignal.confidenceScore}, regime=${currentSignal.regime.name}"
+            )
             _terminalState.update { it.copy(executionStage = ExecutionStage.ORDER_SUBMISSION) }
             val sessionNow = practiceSession.value
             val isReplayActive = _terminalState.value.replayState?.active == true
@@ -1452,6 +1544,22 @@ class TradingViewModel(
                     return
                 }
 
+                // open-option ACK confirms acceptance and order ID, but does not echo
+                // contract type or expiry. These are submitted/calculated values only.
+                val submittedContractLabel = when (ack.optionTypeId) {
+                    3 -> "TURBO"
+                    1 -> "BINARY"
+                    8 -> "DIGITAL"
+                    else -> "UNKNOWN"
+                }
+                val acceptedAtBrokerEpochSec = iqOptionClient.serverNowEpochSec()
+                val expectedRemainingSec = (ack.expiresAtSec - acceptedAtBrokerEpochSec).coerceAtLeast(0L)
+                appendTerminalLog(
+                    TerminalLogLevel.INFO,
+                    "ORDER_ACCEPTED",
+                    "Practice order accepted: broker_id=${ack.brokerOrderId}, requested_mode=${investmentMode.name}, submitted_option_type_id=${ack.optionTypeId}($submittedContractLabel), requested_expiry=${executionExpirySeconds}s, locally_calculated_expiry_epoch=${ack.expiresAtSec}, expected_remaining_at_acceptance=${expectedRemainingSec}s; Broker ACK does not confirm contract type/expiry"
+                )
+
                 val updatedPracticeBal = iqOptionClient.currentPracticeBalance
                 localRepository.updateUserBalanceAndMode(
                     userId = currentUserId,
@@ -1469,7 +1577,7 @@ class TradingViewModel(
                     instrument = routedLabel,
                     timeframe = _terminalState.value.selectedTimeframe.code,
                     direction = directionToUse.name,
-                    mode = ExecutionMode.SIMULATION.name,
+                    mode = ExecutionMode.DEMO.name,
                     amount = strategy.tradeAmount,
                     payoutRate = ack.profitPercent / 100.0,
                     entryPrice = ack.entryPrice,
@@ -1483,6 +1591,9 @@ class TradingViewModel(
                     explanation = "${currentSignal.explanation} [IQ Practice #${ack.brokerOrderId} | $routedLabel | Model: $modelTag]"
                 )
                 localRepository.createTrade(pendingIqTrade)
+                    .onFailure {
+                        appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_PERSIST", "Trade journal write failed after broker acceptance #${ack.brokerOrderId}: ${it.localizedMessage}")
+                    }
 
                 val meta = PendingIqTradeMeta(
                     localTradeId = iqTradeId,
@@ -1494,6 +1605,18 @@ class TradingViewModel(
                     expiresAtSec = ack.expiresAtSec
                 )
                 pendingIqTrades[iqTradeId] = meta
+                localRepository.savePendingIqPracticeOrder(
+                    userId = currentUserId,
+                    localTradeId = meta.localTradeId,
+                    brokerOrderId = meta.brokerOrderId,
+                    instrument = meta.instrument,
+                    direction = meta.direction.name,
+                    amount = meta.amount,
+                    entryPrice = meta.entryPrice,
+                    expiresAtSec = meta.expiresAtSec
+                ).onFailure {
+                    appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_PERSIST", "Could not persist accepted broker order #${meta.brokerOrderId}; keep it unresolved in memory and reconcile manually: ${it.localizedMessage}")
+                }
                 _terminalState.update {
                     it.copy(
                         unresolvedOrdersCount = pendingIqTrades.size,
@@ -1513,7 +1636,7 @@ class TradingViewModel(
                     ExecutionStage.RESULT_VERIFICATION,
                     "เปิดออเดอร์ IQ Option Practice $routedLabel #${ack.brokerOrderId} แล้ว — รอผลหมดอายุ"
                 )
-                viewModelScope.launch { watchIqOptionSettlement(meta) }
+                startIqOptionSettlementWatcher(meta)
                 return
             }
 
@@ -1545,7 +1668,7 @@ class TradingViewModel(
                         direction = directionToUse.name,
                         amount = strategy.tradeAmount,
                         expiry_seconds = executionExpirySeconds,
-                        mode = mode.name,
+                        mode = if (isCripsyPractice) ExecutionMode.DEMO.name else mode.name,
                         idempotency_key = UUID.randomUUID().toString()
                     )
                 )
@@ -1575,7 +1698,7 @@ class TradingViewModel(
                         instrument = strategy.instrument,
                         timeframe = _terminalState.value.selectedTimeframe.code,
                         direction = directionToUse.name,
-                        mode = mode.name,
+                        mode = if (isCripsyPractice) ExecutionMode.DEMO.name else mode.name,
                         amount = strategy.tradeAmount,
                         payoutRate = spec.payoutRate,
                         entryPrice = dto.entry_price,
@@ -1619,7 +1742,7 @@ class TradingViewModel(
                     instrument = strategy.instrument,
                     timeframe = _terminalState.value.selectedTimeframe.code,
                     direction = directionToUse.name,
-                    mode = mode.name,
+                    mode = if (isCripsyPractice) ExecutionMode.DEMO.name else mode.name,
                     amount = strategy.tradeAmount,
                     payoutRate = spec.payoutRate,
                     entryPrice = dto.entry_price,
@@ -1873,14 +1996,21 @@ class TradingViewModel(
             ) {
                 _terminalState.update { it.copy(isReconciling = true) }
                 var settledCount = 0
-                val targets = pendingIqTrades.values.toList()
+                val targets = pendingIqTrades.values.toList().filter { meta ->
+                    orderId == null || meta.localTradeId == orderId || meta.brokerOrderId == orderId
+                }
                 for (meta in targets) {
-                    if (orderId != null && meta.localTradeId != orderId && meta.brokerOrderId != orderId) continue
                     val res = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
-                    if (res != null) {
-                        settleIqOptionTrade(meta, res)
+                    if (res != null && settleIqOptionTrade(meta, res)) {
                         settledCount++
                     }
+                }
+                val brokerNow = iqOptionClient.serverNowEpochSec()
+                val expiredWaiting = targets.count {
+                    it.expiresAtSec <= brokerNow && pendingIqTrades.containsKey(it.localTradeId)
+                }
+                val stillOpen = targets.count {
+                    it.expiresAtSec > brokerNow && pendingIqTrades.containsKey(it.localTradeId)
                 }
                 _terminalState.update {
                     it.copy(
@@ -1888,10 +2018,17 @@ class TradingViewModel(
                         unresolvedOrdersCount = pendingIqTrades.size
                     )
                 }
-                _snackbarMessage.value = if (settledCount > 0) {
-                    "ตรวจสอบและปิดบัญชี IQ Option Practice แล้ว $settledCount รายการ"
-                } else {
-                    "ออเดอร์ IQ Option Practice ยังไม่หมดอายุ (รอผล ${pendingIqTrades.size} รายการ)"
+                _snackbarMessage.value = when {
+                    settledCount > 0 ->
+                        "ตรวจสอบและปิดบัญชี IQ Option Practice แล้ว $settledCount รายการ"
+                    targets.isEmpty() ->
+                        "ไม่พบออเดอร์ IQ Option Practice ที่ตรงกับหมายเลขที่ระบุ"
+                    expiredWaiting > 0 ->
+                        "หมดอายุแล้ว $expiredWaiting รายการ แต่ Broker ยังไม่ยืนยันผล — คงสถานะ UNKNOWN/PENDING และรอตรวจซ้ำ"
+                    stillOpen > 0 ->
+                        "ยังมีสัญญาเปิดอยู่ $stillOpen รายการ — รอเวลาหมดอายุตาม Broker"
+                    else ->
+                        "ยังไม่มีผล Settlement ที่ยืนยันได้ — คงรายการไว้เพื่อ Reconciliation"
                 }
                 return@launch
             }
@@ -1903,54 +2040,146 @@ class TradingViewModel(
             }
             _terminalState.update { it.copy(isReconciling = true) }
             val token = credentialVault.getBackendToken()
+            appendTerminalLog(TerminalLogLevel.INFO, "RECONCILE", "Starting broker reconciliation")
             backendClient.reconcileOrders(baseUrl, token, orderId)
                 .onSuccess { summary ->
                     refreshBackendExecutionState(baseUrl, token)
+                    appendTerminalLog(
+                        if (summary.unknownCount > 0 || summary.pendingCount > 0) TerminalLogLevel.WARNING else TerminalLogLevel.INFO,
+                        "RECONCILE",
+                        "Checked ${summary.checkedCount}; settled ${summary.settledCount}; pending ${summary.pendingCount}; unknown ${summary.unknownCount}; failed ${summary.failedCount}"
+                    )
                     _snackbarMessage.value = summary.message.ifBlank {
                         "ตรวจสอบออเดอร์ ${summary.checkedCount} รายการ: ปิดบัญชี ${summary.settledCount} รายการ"
                     }
                 }
                 .onFailure {
+                    appendTerminalLog(TerminalLogLevel.ERROR, "RECONCILE", "Reconciliation failed: ${it.localizedMessage}")
                     _snackbarMessage.value = "Reconciliation ไม่สำเร็จ: ${it.localizedMessage}"
                 }
             _terminalState.update { it.copy(isReconciling = false) }
         }
     }
 
-    private suspend fun watchIqOptionSettlement(meta: PendingIqTradeMeta) {
-        val waitMs = (meta.expiresAtSec * 1000L - System.currentTimeMillis()).coerceAtLeast(1500L)
-        var remaining = waitMs
-        while (remaining > 0L && pendingIqTrades.containsKey(meta.localTradeId)) {
-            val step = minOf(remaining, 2500L)
-            delay(step)
-            remaining -= step
-            val early = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
-            if (early != null) {
-                settleIqOptionTrade(meta, early)
-                return
-            }
-        }
-
-        // Poll up to 24s post-expiry for IQ Option settlement push or query
-        repeat(12) {
-            if (!pendingIqTrades.containsKey(meta.localTradeId)) return
-            delay(2000L)
-            val res = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
-            if (res != null) {
-                settleIqOptionTrade(meta, res)
-                return
-            }
-        }
+    private fun resumePendingIqSettlementWatchers() {
+        if (!iqOptionClient.isConnected) return
+        pendingIqTrades.values.forEach(::startIqOptionSettlementWatcher)
     }
 
-    private suspend fun settleIqOptionTrade(meta: PendingIqTradeMeta, settlement: IqOptionSettlement) {
-        if (pendingIqTrades.remove(meta.localTradeId) == null) return
-        val finalStatus = if (settlement.won) TradeStatus.WON else TradeStatus.LOST
-        localRepository.settleTrade(meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl)
+    private fun startIqOptionSettlementWatcher(meta: PendingIqTradeMeta) {
+        if (!iqOptionClient.isConnected || !pendingIqTrades.containsKey(meta.localTradeId)) return
+        if (iqSettlementWatchJobs.containsKey(meta.localTradeId)) return
+
+        val job = viewModelScope.launch {
+            try {
+                watchIqOptionSettlement(meta)
+            } finally {
+                iqSettlementWatchJobs.remove(meta.localTradeId)
+            }
+        }
+        val existing = iqSettlementWatchJobs.putIfAbsent(meta.localTradeId, job)
+        if (existing != null) job.cancel()
+    }
+
+    private suspend fun watchIqOptionSettlement(meta: PendingIqTradeMeta) {
+        // Use the broker-adjusted clock used to calculate the submitted expiry.
+        // Do not query the broker repeatedly while the contract is still running.
+        val brokerNowSec = iqOptionClient.serverNowEpochSec()
+        val secondsUntilExpiry = (meta.expiresAtSec - brokerNowSec).coerceAtLeast(0L)
+        val waitUntilExpiryMs = secondsUntilExpiry * 1_000L + 750L
+
+        if (waitUntilExpiryMs > 0L) {
+            delay(waitUntilExpiryMs)
+        }
+        if (!pendingIqTrades.containsKey(meta.localTradeId)) return
+
+        // First result request is made just after the broker-calculated expiry.
+        // If settlement is not ready yet, retry by the same broker Order ID.
+        // Settlement publication can lag the scheduled expiry. Keep polling
+        // the same broker ID for up to five minutes; never resubmit the order.
+        repeat(60) { attempt ->
+            if (!pendingIqTrades.containsKey(meta.localTradeId)) return
+            if (attempt > 0) delay(5_000L)
+
+            val result = iqOptionClient.queryOptionResult(
+                meta.brokerOrderId,
+                meta.amount,
+                meta.entryPrice
+            ).getOrNull()
+
+            if (result != null) {
+                settleIqOptionTrade(meta, result)
+                return
+            }
+        }
+
+        // Keep the SQLite recovery marker and pending order intact. A later
+        // reconnect/manual reconciliation can query this exact broker Order ID.
+        appendTerminalLog(
+            TerminalLogLevel.WARNING,
+            "SETTLEMENT_PENDING",
+            "No confirmed settlement after expiry for broker_id=${meta.brokerOrderId}; retained for reconciliation"
+        )
+    }
+
+    private suspend fun settleIqOptionTrade(meta: PendingIqTradeMeta, settlement: IqOptionSettlement): Boolean {
+        if (pendingIqTrades[meta.localTradeId] != meta) return false
+
+        val typeMatches = settlement.brokerOptionTypeId == 1
+        val expiryMatches = settlement.brokerExpiryEpochSec == meta.expiresAtSec
+        val verificationState = when {
+            settlement.brokerOptionTypeId != null && !typeMatches -> "MISMATCH"
+            settlement.brokerExpiryEpochSec != null && !expiryMatches -> "MISMATCH"
+            settlement.brokerOptionTypeId == 1 && expiryMatches -> "VERIFIED"
+            else -> "UNVERIFIED"
+        }
+        appendTerminalLog(
+            if (verificationState == "MISMATCH") TerminalLogLevel.ERROR else TerminalLogLevel.INFO,
+            "BROKER_SETTLEMENT",
+            "broker_id=${meta.brokerOrderId}, verification=$verificationState, broker_option_type_id=${settlement.brokerOptionTypeId ?: "NOT_PROVIDED"}, expected_option_type_id=1, broker_expiry=${settlement.brokerExpiryEpochSec ?: "NOT_PROVIDED"}, submitted_expiry=${meta.expiresAtSec}, pnl=${settlement.pnl}"
+        )
+        // A broker metadata contradiction must never finalize the local trade.
+        // Keep it unresolved so the operator can reconcile it after investigation.
+        if (verificationState == "MISMATCH") {
+            _terminalState.update {
+                it.copy(
+                    unresolvedOrdersCount = pendingIqTrades.size,
+                    lastOrderLifecycleState = OrderLifecycleState.UNKNOWN,
+                    executionStage = ExecutionStage.IDLE,
+                    lastOrderFeedback = "พบข้อมูลสัญญาไม่ตรงกับคำสั่ง #${meta.brokerOrderId} — คงสถานะรอตรวจสอบ"
+                )
+            }
+            _snackbarMessage.value = _terminalState.value.lastOrderFeedback
+            return false
+        }
+        // Claim this in-memory item first to prevent event/query races, but retain
+        // the durable SQLite recovery row until the local journal is safely settled.
+        if (!pendingIqTrades.remove(meta.localTradeId, meta)) return false
+
+        val finalStatus = when {
+            settlement.isDraw -> TradeStatus.DRAW
+            settlement.won -> TradeStatus.WON
+            else -> TradeStatus.LOST
+        }
+        val journalResult = localRepository.settleTrade(meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl)
+        if (journalResult.isFailure) {
+            pendingIqTrades[meta.localTradeId] = meta
+            appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_PERSIST", "Could not persist settlement for #${meta.brokerOrderId}; recovery marker retained: ${journalResult.exceptionOrNull()?.localizedMessage}")
+            return false
+        }
 
         val refreshedBal = iqOptionClient.refreshPracticeBalance().getOrNull()?.amount
             ?: (currentBalance() + settlement.pnl).coerceAtLeast(0.0)
-        updateProfileAndDailySummary(pnl = settlement.pnl, won = settlement.won, overrideBalance = refreshedBal)
+        updateProfileAndDailySummary(
+            pnl = settlement.pnl,
+            won = settlement.won && !settlement.isDraw,
+            isDraw = settlement.isDraw,
+            overrideBalance = refreshedBal
+        )
+        localRepository.removePendingIqPracticeOrder(meta.localTradeId)
+            .onFailure {
+                appendTerminalLog(TerminalLogLevel.ERROR, "PENDING_PERSIST", "Settlement journal saved but recovery row cleanup failed for #${meta.brokerOrderId}: ${it.localizedMessage}")
+            }
 
         _livePracticeSession.update {
             it?.copy(
@@ -1958,7 +2187,7 @@ class TradingViewModel(
                 statusDetail = "IQ Option Practice อัปเดตยอดคงเหลือ $${format2(refreshedBal)}"
             )
         }
-        if (!settlement.won) {
+        if (!settlement.won && !settlement.isDraw) {
             _terminalState.update { it.copy(lastLossTimestampMillis = System.currentTimeMillis()) }
         }
         _terminalState.update {
@@ -1966,23 +2195,28 @@ class TradingViewModel(
                 unresolvedOrdersCount = pendingIqTrades.size,
                 lastOrderLifecycleState = OrderLifecycleState.SETTLED,
                 executionStage = ExecutionStage.IDLE,
-                lastOrderFeedback = if (settlement.won) {
-                    "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} ชนะ +$${format2(settlement.pnl)}"
-                } else {
-                    "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} ขาดทุน -$${format2(meta.amount)}"
+                lastOrderFeedback = when {
+                    settlement.isDraw -> "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} เสมอ (DRAW)"
+                    settlement.won -> "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} ชนะ +${format2(settlement.pnl)}"
+                    else -> "ปิดออเดอร์ IQ Option #${meta.brokerOrderId} ขาดทุน -${format2(meta.amount)}"
                 }
             )
         }
         _snackbarMessage.value = _terminalState.value.lastOrderFeedback
-        val badge = if (settlement.won) "WON (+$${format2(settlement.pnl)})" else "LOST (-$${format2(meta.amount)})"
+        val badge = when {
+            settlement.isDraw -> "DRAW"
+            settlement.won -> "WON (+${format2(settlement.pnl)})"
+            else -> "LOST (-${format2(meta.amount)})"
+        }
         dispatchAlerts(
             isTradeResult = true,
             title = "IQ OPTION SETTLED • $badge",
             lines = listOf(
                 "${meta.instrument} ${meta.direction.name} #${meta.brokerOrderId}: ${formatPrice(settlement.entryPrice)} -> ${formatPrice(settlement.exitPrice)}",
-                "Practice Balance: $${format2(refreshedBal)}"
+                "Practice Balance: ${format2(refreshedBal)}"
             )
         )
+        return true
     }
 
     fun loadOrderLifecycleEvents(orderId: String) {
@@ -2001,13 +2235,18 @@ class TradingViewModel(
     }
 
     private suspend fun refreshBackendExecutionState(baseUrl: String, token: String?) {
-        backendClient.fetchTradingState(baseUrl, token).onSuccess { stateDto ->
-            _terminalState.update { it.copy(unresolvedOrdersCount = stateDto.unresolved_orders_count) }
+        // Prefer the backend's aggregate count; the orders list is a fallback.
+        // Never max() a newly fetched count with the old UI value, because that
+        // prevents the unresolved badge from returning to zero after settlement.
+        val authoritativeCount = backendClient.fetchTradingState(baseUrl, token)
+            .getOrNull()?.unresolved_orders_count
+        val orders = backendClient.fetchBackendOrders(baseUrl, token, limit = 30).getOrNull()
+        if (orders != null) {
+            _backendOrders.value = orders
         }
-        backendClient.fetchBackendOrders(baseUrl, token, limit = 30).onSuccess { list ->
-            _backendOrders.value = list
-            val unresolved = list.count { it.requiresReconciliation }
-            _terminalState.update { it.copy(unresolvedOrdersCount = maxOf(it.unresolvedOrdersCount, unresolved)) }
+        val refreshedCount = authoritativeCount ?: orders?.count { it.requiresReconciliation }
+        if (refreshedCount != null) {
+            _terminalState.update { it.copy(unresolvedOrdersCount = refreshedCount) }
         }
     }
 
@@ -2114,8 +2353,8 @@ class TradingViewModel(
     fun toggleAutoTrade(enabled: Boolean) {
         viewModelScope.launch {
             val policy = currentRiskPolicy()
-            if (enabled && _backendHealth.value.connected && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
-                _snackbarMessage.value = "Cripsy Practice เชื่อมต่อแบบ READ-ONLY — ไม่อนุญาตเปิด Auto Trade"
+            if (enabled && _backendHealth.value.connectorName.contains("cripsy", ignoreCase = true)) {
+                _snackbarMessage.value = "Cripsy Phase C1 อนุญาตเฉพาะ Manual Classic Binary — ไม่อนุญาตเปิด Auto Trade"
                 return@launch
             }
             if (enabled && policy.emergencyStopped) {
@@ -2135,6 +2374,7 @@ class TradingViewModel(
     }
 
     fun triggerEmergencyStop() {
+        appendTerminalLog(TerminalLogLevel.ERROR, "RISK", "EMERGENCY STOP requested by user")
         viewModelScope.launch {
             val policy = currentRiskPolicy()
             val updated = policy.copy(emergencyStopped = true, autoTradeEnabled = false)
@@ -2153,6 +2393,7 @@ class TradingViewModel(
     }
 
     fun resetEmergencyStop() {
+        appendTerminalLog(TerminalLogLevel.WARNING, "RISK", "Emergency Stop reset requested; Auto-Trade remains disabled")
         viewModelScope.launch {
             val policy = currentRiskPolicy()
             val updated = policy.copy(emergencyStopped = false)
@@ -3146,6 +3387,7 @@ class TradingViewModel(
     private suspend fun updateProfileAndDailySummary(
         pnl: Double,
         won: Boolean,
+        isDraw: Boolean = false,
         overrideBalance: Double? = null
     ) {
         val updatedBal = (overrideBalance ?: (currentBalance() + pnl)).coerceAtLeast(0.0)
@@ -3165,20 +3407,61 @@ class TradingViewModel(
             userId = currentUserId,
             dateKey = dateKey,
             totalTrades = (existing?.totalTrades ?: 0) + 1,
-            wins = (existing?.wins ?: 0) + if (won) 1 else 0,
-            losses = (existing?.losses ?: 0) + if (won) 0 else 1,
+            wins = (existing?.wins ?: 0) + if (won && !isDraw) 1 else 0,
+            losses = (existing?.losses ?: 0) + if (!won && !isDraw) 1 else 0,
             netPnl = newNetPnl,
-            consecutiveLosses = if (won) 0 else (existing?.consecutiveLosses ?: 0) + 1,
+            consecutiveLosses = when {
+                won -> 0
+                isDraw -> existing?.consecutiveLosses ?: 0
+                else -> (existing?.consecutiveLosses ?: 0) + 1
+            },
             peakDrawdown = maxOf(existing?.peakDrawdown ?: 0.0, currentDrawdown)
         )
         localRepository.upsertDailySummary(summary)
     }
 
     private fun finishPipeline(stage: ExecutionStage, message: String) {
+        val normalized = message.lowercase()
+        val level = when {
+            listOf("ไม่สำเร็จ", "ปฏิเสธ", "ผิดพลาด", "ระงับ", "ไม่พอ", "ไม่พร้อม", "error", "failed", "rejected").any(normalized::contains) ->
+                TerminalLogLevel.ERROR
+            listOf("unknown", "pending", "รอผล", "reconcile").any(normalized::contains) ->
+                TerminalLogLevel.WARNING
+            else -> TerminalLogLevel.INFO
+        }
+        appendTerminalLog(level, "EXECUTION", "${stage.name}: $message")
         _terminalState.update {
             it.copy(executionStage = stage, isOrderInFlight = false, lastOrderFeedback = message)
         }
         _snackbarMessage.value = message
+    }
+
+    fun setTerminalLogLevel(level: TerminalLogLevel) {
+        _terminalState.update { it.copy(terminalLogLevel = level) }
+    }
+
+    fun clearTerminalLogs() {
+        _terminalState.update { it.copy(terminalLogs = emptyList()) }
+    }
+
+    private fun appendTerminalLog(level: TerminalLogLevel, source: String, message: String) {
+        val safeMessage = SecretRedactor.redact(message).take(500)
+        val entry = TerminalLogEntry(
+            id = System.nanoTime(),
+            timestampMillis = System.currentTimeMillis(),
+            level = level,
+            source = source.take(24),
+            message = safeMessage
+        )
+        _terminalState.update { state ->
+            state.copy(terminalLogs = (state.terminalLogs + entry).takeLast(300))
+        }
+        when (level) {
+            TerminalLogLevel.DEBUG -> Log.d(TAG, "[$source] $safeMessage")
+            TerminalLogLevel.INFO -> Log.i(TAG, "[$source] $safeMessage")
+            TerminalLogLevel.WARNING -> Log.w(TAG, "[$source] $safeMessage")
+            TerminalLogLevel.ERROR -> Log.e(TAG, "[$source] $safeMessage")
+        }
     }
 
     private fun activeStrategy(): StrategyConfig {
@@ -3192,7 +3475,7 @@ class TradingViewModel(
         return base.copy(
             instrument = term.selectedInstrument,
             timeframe = term.selectedTimeframe.code,
-            expirySeconds = term.selectedTimeframe.defaultExpirySec
+            expirySeconds = base.expirySeconds
         )
     }
 

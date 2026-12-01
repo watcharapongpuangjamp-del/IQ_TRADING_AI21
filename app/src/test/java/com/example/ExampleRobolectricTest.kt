@@ -132,12 +132,66 @@ class ExampleRobolectricTest {
       assertEquals(21.25, settlement?.pnl ?: 0.0, 1e-6)
       assertEquals(1.0852, settlement?.exitPrice ?: 0.0, 1e-6)
 
+      // A winning settlement without broker payout must remain unresolved;
+      // never fabricate PnL from a hard-coded payout percentage.
+      val winWithoutPayout = org.json.JSONObject(
+        """{"id":987657,"is_closed":true,"win":"win","amount":25.0,"value":1.0845,"close_value":1.0852}"""
+      )
+      org.junit.Assert.assertNull(
+        codec.parseOptionSettlement(winWithoutPayout, fallbackStake = 25.0, fallbackEntryPrice = 1.0845)
+      )
+
+      // A terminal label without explicit broker closure must not settle an order.
+      val winNotClosed = org.json.JSONObject(
+        """{"id":987658,"is_closed":false,"win":"win","amount":25.0,"win_amount":46.25}"""
+      )
+      org.junit.Assert.assertNull(
+        codec.parseOptionSettlement(winNotClosed, fallbackStake = 25.0, fallbackEntryPrice = 1.0845)
+      )
+
+      // A closed response without a recognized outcome must remain unresolved,
+      // rather than being incorrectly classified as a loss.
+      val closedWithoutOutcome = org.json.JSONObject(
+        """{"id":987659,"is_closed":true,"amount":25.0,"win_amount":0.0}"""
+      )
+      org.junit.Assert.assertNull(
+        codec.parseOptionSettlement(closedWithoutOutcome, fallbackStake = 25.0, fallbackEntryPrice = 1.0845)
+      )
+
+      val closedWithUnknownOutcome = org.json.JSONObject(
+        """{"id":987660,"is_closed":true,"win":"pending","amount":25.0,"win_amount":0.0}"""
+      )
+      org.junit.Assert.assertNull(
+        codec.parseOptionSettlement(closedWithUnknownOutcome, fallbackStake = 25.0, fallbackEntryPrice = 1.0845)
+      )
+
+      // Broker metadata is surfaced only when explicitly present in its payload.
+      val verifiedWinMsg = org.json.JSONObject(
+        """{"id":987656,"is_closed":true,"win":"win","amount":25.0,"win_amount":46.25,"value":1.0845,"close_value":1.0852,"expired":1700000900,"option_type_id":1}"""
+      )
+      val verifiedSettlement = codec.parseOptionSettlement(
+        verifiedWinMsg,
+        fallbackStake = 25.0,
+        fallbackEntryPrice = 1.0845
+      )
+      assertEquals(1, verifiedSettlement?.brokerOptionTypeId)
+      assertEquals(1_700_000_900L, verifiedSettlement?.brokerExpiryEpochSec)
+
       val loseMsg = org.json.JSONObject(
         """{"id":987655,"is_closed":true,"win":"loose","amount":25.0,"win_amount":0.0,"value":1.0850,"close_value":1.0842}"""
       )
       val lossSettlement = codec.parseOptionSettlement(loseMsg, fallbackStake = 25.0, fallbackEntryPrice = 1.0850)
       org.junit.Assert.assertFalse(lossSettlement?.won == true)
       assertEquals(-25.0, lossSettlement?.pnl ?: 0.0, 1e-6)
+
+      // Equal is a draw, not a win or a loss; it must carry zero PnL.
+      val drawMsg = org.json.JSONObject(
+        """{"id":987661,"is_closed":true,"win":"equal","amount":25.0,"win_amount":25.0,"value":1.0850,"close_value":1.0850}"""
+      )
+      val drawSettlement = codec.parseOptionSettlement(drawMsg, fallbackStake = 25.0, fallbackEntryPrice = 1.0850)
+      org.junit.Assert.assertNotNull(drawSettlement)
+      org.junit.Assert.assertTrue(drawSettlement?.isDraw == true)
+      assertEquals(0.0, drawSettlement?.pnl ?: Double.NaN, 1e-6)
 
       // 5. Real local HttpServer integration probe with IqOptionDirectClient (2FA & 401 fail-closed)
       val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)

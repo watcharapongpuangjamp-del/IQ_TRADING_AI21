@@ -80,7 +80,10 @@ data class IqOptionSettlement(
     val isDraw: Boolean,
     val pnl: Double,
     val entryPrice: Double,
-    val exitPrice: Double
+    val exitPrice: Double,
+    // Optional broker-returned metadata. Null means the broker response did not provide it.
+    val brokerExpiryEpochSec: Long? = null,
+    val brokerOptionTypeId: Int? = null
 )
 
 sealed interface IqOptionAuthOutcome {
@@ -114,6 +117,7 @@ sealed interface AuthParseResult {
  * Strictly enforces Practice (`type == 4`) account isolation.
  */
 object IqOptionProtocolCodec {
+    const val BINARY_CONTRACT_EXPIRY_SECONDS = 900
     const val DEFAULT_LOGIN_URL = "https://auth.iqoption.com/api/v2/login"
     const val DEFAULT_VERIFY_2FA_URL = "https://auth.iqoption.com/api/v2/verify/2fa"
     const val DEFAULT_WS_URL = "wss://iqoption.com/echo/websocket"
@@ -269,6 +273,58 @@ object IqOptionProtocolCodec {
         TradingInvestmentMode.BLITZ -> listOf(3) // Turbo only
         TradingInvestmentMode.BINARY -> listOf(1) // Binary only
         TradingInvestmentMode.DIGITAL, TradingInvestmentMode.FUTURE -> emptyList()
+    }
+
+    /**
+     * Phase C1 is Binary-only. Chart timeframe is an analysis setting and must
+     * never be reused as the broker contract expiry. The current verified
+     * Binary route requests the broker's 15-minute expiry slot.
+     */
+    /**
+     * Expiry capability matrix verified for the current Phase C1 executor.
+     *
+     * Classic Binary currently exposes only the verified 15-minute contract slot.
+     * Turbo durations (1-5m) are intentionally not enabled here: they require the
+     * separate BLITZ/Turbo executor and settlement path, not just a shorter number.
+     */
+    fun supportedDurationsForMode(mode: TradingInvestmentMode): List<Int> = when (mode) {
+        TradingInvestmentMode.BINARY -> listOf(BINARY_CONTRACT_EXPIRY_SECONDS)
+        TradingInvestmentMode.BLITZ,
+        TradingInvestmentMode.DIGITAL,
+        TradingInvestmentMode.FUTURE -> emptyList()
+    }
+
+    /**
+     * Selects a broker-supported contract duration independently from chart TF.
+     * Phase C1 currently has one verified Binary duration, so dynamic selection
+     * safely resolves to 900s until additional broker contract capabilities pass tests.
+     */
+    fun selectDurationSeconds(
+        mode: TradingInvestmentMode,
+        preferredDurationSeconds: Int,
+        confidenceScore: Int,
+        marketRegime: String
+    ): Int {
+        val supported = supportedDurationsForMode(mode)
+        require(supported.isNotEmpty()) {
+            "ยังไม่มี Duration Executor ที่ยืนยันแล้วสำหรับ ${mode.name}"
+        }
+        require(confidenceScore in 0..100) { "confidenceScore ต้องอยู่ระหว่าง 0-100" }
+        require(preferredDurationSeconds in supported) {
+            "Duration ที่ตั้งไว้ ${preferredDurationSeconds}s ยังไม่รองรับสำหรับ ${mode.name}; Broker-verified: ${supported.joinToString()}s"
+        }
+        return preferredDurationSeconds
+    }
+
+    fun requestedExpirySecondsForMode(
+        mode: TradingInvestmentMode,
+        selectedExpirySeconds: Int
+    ): Int {
+        val supported = supportedDurationsForMode(mode)
+        require(selectedExpirySeconds in supported) {
+            "Duration ${selectedExpirySeconds}s ไม่อยู่ในรายการที่ยืนยันแล้วสำหรับ ${mode.name}: ${supported.joinToString()}s"
+        }
+        return selectedExpirySeconds
     }
 
     fun resolveTradableTargets(
@@ -524,6 +580,12 @@ object IqOptionProtocolCodec {
      * Computes IQ Option's aligned expiration Unix timestamp and option_type_id.
      * - `3` = Turbo options (<= 5 min): minute-aligned with 30s purchase cutoff.
      * - `1` = Binary options (> 5 min): 15-minute (900s) slot-aligned with >= 300s buffer.
+     *
+     * For Binary, expirySeconds selects the contract interval/slot, not a promise
+     * that the position closes exactly expirySeconds after the fill. The broker
+     * aligns the contract to an eligible 15-minute boundary, so actual holding
+     * time can be longer. Callers must schedule settlement from this returned
+     * epoch and expose the computed remaining duration to risk/UI.
      */
     fun computeExpirationTimestamp(nowEpochSec: Long, expirySeconds: Int): Pair<Long, Int> {
         val minutes = max(1, (expirySeconds + 59) / 60)
@@ -651,9 +713,11 @@ object IqOptionProtocolCodec {
         fallbackEntryPrice: Double
     ): IqOptionSettlement? {
         val resultObj = msg.optJSONObject("result") ?: msg
-        val winStr = resultObj.optString("win", "").lowercase()
+        val winStr = resultObj.optString("win", "").trim().lowercase()
         val isClosed = resultObj.optBoolean("is_closed", false)
-        if (!isClosed && winStr !in setOf("win", "loose", "loss", "equal")) {
+        // A terminal win label alone is not sufficient: require explicit broker
+        // closure and a recognized outcome before recording any settlement.
+        if (!isClosed || winStr !in setOf("win", "loose", "loss", "equal")) {
             return null
         }
 
@@ -673,12 +737,23 @@ object IqOptionProtocolCodec {
 
         val won = winStr == "win"
         val isDraw = winStr == "equal"
+        // A winning result without broker-returned payout is not enough to
+        // calculate realized PnL. Keep it unresolved instead of assuming a
+        // fixed payout percentage that may differ by asset or contract.
+        if (won && winAmount <= 0.0) return null
         val rawPnl = when {
-            won -> if (winAmount > 0.0) winAmount - invested else invested * 0.85
+            won -> winAmount - invested
             isDraw -> 0.0
             else -> -invested
         }
         val roundedPnl = (rawPnl * 100.0).roundToLong() / 100.0
+        // These fields are optional and are treated as broker-confirmed only when
+        // explicitly present in the settlement payload. Never substitute the
+        // locally requested expiry or option type here.
+        val brokerExpiryEpochSec = resultObj.optLong("expired", 0L)
+            .takeIf { it > 0L }
+        val brokerOptionTypeId = resultObj.optInt("option_type_id", 0)
+            .takeIf { it > 0 }
 
         return IqOptionSettlement(
             optionId = optId,
@@ -686,7 +761,9 @@ object IqOptionProtocolCodec {
             isDraw = isDraw,
             pnl = roundedPnl,
             entryPrice = entryP,
-            exitPrice = exitP
+            exitPrice = exitP,
+            brokerExpiryEpochSec = brokerExpiryEpochSec,
+            brokerOptionTypeId = brokerOptionTypeId
         )
     }
 
@@ -1238,12 +1315,10 @@ class IqOptionDirectClient(
             )
         }
 
-        val requestedExpirySeconds = when (investmentMode) {
-            TradingInvestmentMode.BLITZ -> 60
-            TradingInvestmentMode.BINARY -> 360
-            TradingInvestmentMode.DIGITAL -> 300
-            TradingInvestmentMode.FUTURE -> error("FUTURE mode is blocked above")
-        }
+        val requestedExpirySeconds = IqOptionProtocolCodec.requestedExpirySecondsForMode(
+            mode = investmentMode,
+            selectedExpirySeconds = expirySeconds
+        )
 
         if (investmentMode == TradingInvestmentMode.DIGITAL) {
             val digitalAck = tryPlaceDigitalOption(
@@ -1298,9 +1373,21 @@ class IqOptionDirectClient(
             val key = target.activeId to target.optionTypeId
             if (!triedKeys.add(key)) continue
 
-            val effectiveExpirySec = if (target.optionTypeId == 1) max(requestedExpirySeconds, 360) else min(requestedExpirySeconds, 300)
+            // Phase C1 is strictly Classic Binary. Fail closed if the live
+            // initialization catalog resolves any non-Binary contract.
+            if (target.optionTypeId != 1) {
+                throw IllegalStateException(
+                    "Broker catalog returned option_type_id=${target.optionTypeId}; Phase C1 permits Binary only (1)"
+                )
+            }
+            val effectiveExpirySec = requestedExpirySeconds
             val nowSec = serverNowEpochSec()
             val (expiredSec, optionTypeId) = IqOptionProtocolCodec.computeExpirationTimestamp(nowSec, effectiveExpirySec)
+            if (optionTypeId != 1) {
+                throw IllegalStateException(
+                    "Calculated option_type_id=$optionTypeId is not Classic Binary; order blocked"
+                )
+            }
             val body = IqOptionProtocolCodec.buildOpenOptionBody(
                 practiceBalanceId = balId,
                 activeId = target.activeId,
@@ -1500,9 +1587,11 @@ class IqOptionDirectClient(
         fallbackEntryPrice: Double
     ): Result<IqOptionSettlement?> = runCatching {
         closedOptions[optionId]?.let { cached ->
-            IqOptionProtocolCodec.parseOptionSettlement(cached, stake, fallbackEntryPrice)?.let {
+            IqOptionProtocolCodec.parseOptionSettlement(cached, stake, fallbackEntryPrice)?.let { settlement ->
+                // Never let a cached payload for another option finalize this order.
+                if (settlement.optionId != optionId) return@runCatching null
                 refreshPracticeBalance()
-                return@runCatching it
+                return@runCatching settlement
             }
         }
         closedPositions[optionId]?.let { pos ->
@@ -1549,6 +1638,9 @@ class IqOptionDirectClient(
         val resp = sendMessage("binary-options.get-option", body, version = "1.0")
         val msgObj = resp.optJSONObject("msg") ?: return@runCatching null
         val settled = IqOptionProtocolCodec.parseOptionSettlement(msgObj, stake, fallbackEntryPrice)
+        // Broker lookup must be correlated to the exact requested Order ID.
+        // A valid closed payload for a different option is not settlement evidence.
+        if (settled != null && settled.optionId != optionId) return@runCatching null
         if (settled != null) {
             refreshPracticeBalance()
         }

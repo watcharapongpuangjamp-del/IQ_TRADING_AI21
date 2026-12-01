@@ -15,6 +15,7 @@ class ConnectorOrderResult:
     settlement_outcome: Optional[str] = None
     broker_order_id: Optional[str] = None
     correlation_id: Optional[str] = None
+    payout_percent: Optional[float] = None
 
 
 class BrokerConnector(ABC):
