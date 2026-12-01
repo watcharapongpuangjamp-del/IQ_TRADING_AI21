@@ -141,3 +141,19 @@ class ModelRegistryModel(Base):
     rolled_back_from_model_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     promoted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class HistoryMappingEvidenceModel(Base):
+    """Append-only audit snapshot for reviewed broker history mappings."""
+
+    __tablename__ = "history_mapping_evidence"
+
+    evidence_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    evidence_sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    schema_profile_json: Mapped[str] = mapped_column(Text, nullable=False)
+    mapping_json: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_json: Mapped[str] = mapped_column(Text, nullable=False)
+    reviewer: Mapped[str] = mapped_column(String(128), nullable=False)
+    approved: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    source_version: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
