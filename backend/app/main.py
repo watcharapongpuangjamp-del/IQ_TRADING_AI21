@@ -51,7 +51,7 @@ from app.repositories.historical_candles import HistoricalCandleRepository
 from app.connectors.history_reconciliation_inspector import build_capture_reconciliation
 from app.connectors.history_workflow_orchestrator import build_history_workflow_report
 from app.repositories.history_mapping_evidence import save_mapping_evidence
-from app.repositories.history_reconciliation_audit import save_reconciliation_results
+from app.repositories.history_reconciliation_audit import list_reconciliation_results, save_reconciliation_results
 from app.repositories.practice_history_capture import (
     get_practice_history_capture,
     list_practice_history_captures,
@@ -484,6 +484,33 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             workflow["stages"][-2]["status"] = "SKIPPED"
         workflow["reconciliation"] = reconciliation
         return workflow
+
+    @application.get(
+        "/api/v1/market/closed-position-history/workflows/{batch_id}/audit",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def get_practice_history_workflow_audit(
+        batch_id: str,
+        limit: int = Query(default=100, ge=1, le=500),
+        db: Session = Depends(get_db),
+    ) -> List[Dict[str, object]]:
+        """Read persisted local reconciliation audit rows for a workflow batch."""
+        rows = list_reconciliation_results(db, batch_id=batch_id, limit=limit)
+        return [{
+            "audit_id": row.audit_id,
+            "batch_id": row.batch_id,
+            "local_order_id": row.local_order_id,
+            "broker_order_id": row.broker_order_id,
+            "status": row.status,
+            "identity_matched": row.identity_matched,
+            "instrument_matched": row.instrument_matched,
+            "expiry_matched": row.expiry_matched,
+            "learning_eligible": False,
+            "reason": row.reason,
+            "evidence_id": row.evidence_id,
+            "created_at": row.created_at.isoformat(),
+        } for row in rows]
 
     @application.post(
         "/api/v1/market/closed-position-history/mapping-evidence",
