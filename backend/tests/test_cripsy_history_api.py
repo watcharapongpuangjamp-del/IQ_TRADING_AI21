@@ -97,5 +97,43 @@ class CripsyHistoryApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
 
 
+
+    def test_history_endpoint_rejects_out_of_range_pagination(self):
+        app, connector = self.make_app()
+        with (
+            patch.object(connector, "connect", new=AsyncMock(return_value=True)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            TestClient(app) as client,
+        ):
+            response = client.get(
+                "/api/v1/market/closed-position-history?limit=101",
+                headers={"Authorization": "Bearer test-api-token"},
+            )
+        self.assertEqual(response.status_code, 422)
+
+    def test_history_endpoint_hides_upstream_exception_details(self):
+        app, connector = self.make_app()
+        with (
+            patch.object(connector, "connect", new=AsyncMock(return_value=True)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            patch.object(
+                connector,
+                "get_closed_position_history",
+                new=AsyncMock(side_effect=RuntimeError("private upstream diagnostic")),
+            ),
+            TestClient(app) as client,
+        ):
+            response = client.get(
+                "/api/v1/market/closed-position-history",
+                headers={"Authorization": "Bearer test-api-token"},
+            )
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(
+            response.json()["detail"],
+            "Cripsy closed-position history query failed.",
+        )
+        self.assertNotIn("private upstream diagnostic", response.text)
+
+
 if __name__ == "__main__":
     unittest.main()
