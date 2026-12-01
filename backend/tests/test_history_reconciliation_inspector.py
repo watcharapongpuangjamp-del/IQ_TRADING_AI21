@@ -94,7 +94,18 @@ def test_inspector_rejects_tampered_evidence_snapshot():
 
 def test_inspector_rejects_evidence_from_another_schema_profile():
     evidence = snapshot()
-    evidence.schema_profile_json = json.dumps({"fields": [{"path": "different"}]})
+    foreign_profile = {"fields": [{"path": "different"}]}
+    evidence.schema_profile_json = json.dumps(foreign_profile)
+    evidence_data = json.loads(evidence.evidence_json)
+    digest_input = json.dumps({
+        "schema_profile": foreign_profile,
+        "mapping": json.loads(evidence.mapping_json),
+        "evidence": evidence_data["items"],
+        "reviewer": evidence_data["reviewer"],
+        "approved": evidence_data["approved"],
+        "source_version": evidence_data["source_version"],
+    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    evidence.evidence_sha256 = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
     report = build_capture_reconciliation(capture=capture(), evidence_snapshot=evidence, local_orders=[local_order()])
-    assert report["status"] == "BLOCKED_EVIDENCE_INTEGRITY" or report["status"] == "BLOCKED_SCHEMA_PROFILE_MISMATCH"
+    assert report["status"] == "BLOCKED_SCHEMA_PROFILE_MISMATCH"
     assert report["results"] == []
