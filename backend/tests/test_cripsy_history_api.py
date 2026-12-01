@@ -316,5 +316,45 @@ class CripsyHistoryApiTests(unittest.TestCase):
 
 
 
+    def test_sync_run_requires_bearer_token(self):
+        app, connector = self.make_app()
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/market/closed-position-history/sync-run?evidence_id=hme_missing"
+            )
+        self.assertEqual(response.status_code, 401)
+
+    def test_sync_run_rejects_invalid_instrument_before_broker_call(self):
+        app, connector = self.make_app()
+        with (
+            patch.object(connector, "get_closed_position_history", new=AsyncMock()) as history,
+            patch.object(connector, "connect", new=AsyncMock(return_value=True)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            TestClient(app) as client,
+        ):
+            response = client.post(
+                "/api/v1/market/closed-position-history/sync-run?evidence_id=hme_missing&instrument=bad%20symbol",
+                headers={"Authorization": "Bearer test-api-token"},
+            )
+        self.assertEqual(response.status_code, 400)
+        history.assert_not_awaited()
+
+    def test_sync_run_requires_approved_mapping_evidence(self):
+        app, connector = self.make_app()
+        with (
+            patch.object(connector, "connect", new=AsyncMock(return_value=True)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            patch.object(connector, "get_closed_position_history", new=AsyncMock()) as history,
+            TestClient(app) as client,
+        ):
+            response = client.post(
+                "/api/v1/market/closed-position-history/sync-run?evidence_id=hme_missing",
+                headers={"Authorization": "Bearer test-api-token"},
+            )
+        self.assertEqual(response.status_code, 404)
+        history.assert_not_awaited()
+
+
+
 if __name__ == "__main__":
     unittest.main()
