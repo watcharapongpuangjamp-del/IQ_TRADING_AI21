@@ -37,3 +37,9 @@ This is a governance/consistency gate, not cryptographic proof that a cited docu
 The `history_mapping_evidence` table stores append-only review snapshots in the application's local SQL database: schema profile JSON, proposed mapping JSON, evidence metadata, reviewer, approval flag, source version, creation time, and a SHA-256 digest of the canonicalized review payload. Identical submissions are idempotent; changed review metadata creates a new snapshot. The repository exposes save/list operations only and does not expose update/delete methods.
 
 This is an application-level append-only convention, not tamper-proof storage: a user with direct database write access can still alter rows. The digest supports change detection when recomputed against trusted copies; it is not a digital signature. No cloud storage or remote sync is introduced. Existing startup `Base.metadata.create_all` creates the new table for local SQLite databases.
+
+## C3.9 local reconciliation audit
+
+The `history_reconciliation_audits` table stores each reconciliation result locally with batch ID, local/broker order identifiers, status, identity/instrument/expiry match flags, reason, optional mapping evidence ID, creation time, and a SHA-256 digest. Identical result payloads are idempotent. A changed batch is recorded separately. The repository rejects any result with `learning_eligible=True`, regardless of caller input.
+
+The repository provides batch-scoped reads with bounded limits. No broker order submission, cancellation, resubmission, or Learning activation is performed. This is an application-level audit log, not tamper-proof storage against direct database writers.
