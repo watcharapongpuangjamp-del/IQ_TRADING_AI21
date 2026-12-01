@@ -21,13 +21,14 @@ def base(**overrides):
 
 def test_completed_workflow_reports_all_stages_and_safety_flags():
     report = build_history_workflow_report(base())
-    assert report["status"] == "COMPLETED_READ_ONLY"
+    assert report["status"] == "COMPLETED_WITH_VALIDATION_ISSUES"
     assert report["summary"] == {
         "result_count": 2,
         "identity_matches": 2,
         "mismatches": 1,
         "validation_failures": 1,
     }
+    assert report["stages"][5]["status"] == "REVIEW_REQUIRED"
     assert report["stages"][-1]["status"] == "DISABLED"
     assert report["read_only"] is True
     assert report["orders_mutated"] is False
@@ -66,3 +67,12 @@ def test_missing_evidence_is_visible_as_blocking_stage():
     assert report["blocked_stage"] == "mapping_evidence"
     assert report["stages"][1]["status"] == "BLOCKED"
     assert report["stages"][2]["status"] == "NOT_REACHED"
+
+
+
+def test_fully_valid_capture_reports_clean_completion():
+    report = build_history_workflow_report(base(results=[
+        {"status": "IDENTITY_INSTRUMENT_EXPIRY_MATCHED", "identity_matched": True, "validation_valid": True},
+    ]))
+    assert report["status"] == "COMPLETED_READ_ONLY"
+    assert report["stages"][5]["status"] == "PASSED"
