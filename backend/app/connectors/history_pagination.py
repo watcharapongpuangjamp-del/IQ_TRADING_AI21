@@ -50,6 +50,7 @@ def audit_history_pages(
     issues: list[str] = []
     page_reports: list[dict[str, Any]] = []
     seen_ids: dict[str, tuple[str, int]] = {}
+    occurrences: dict[str, list[tuple[str, int]]] = {}
     expected_offset = first.requested_offset
     terminal_short_page = False
 
@@ -81,8 +82,8 @@ def audit_history_pages(
             if not broker_id:
                 page_issues.append("BROKER_ORDER_ID_MISSING")
                 continue
+            occurrences.setdefault(broker_id, []).append((page.capture_id, record_index))
             if broker_id in seen_ids:
-                previous_capture, previous_index = seen_ids[broker_id]
                 page_issues.append("DUPLICATE_BROKER_ORDER_ID_ACROSS_PAGES")
             else:
                 seen_ids[broker_id] = (page.capture_id, record_index)
@@ -113,17 +114,15 @@ def audit_history_pages(
     if not terminal_short_page:
         issues.append("TERMINAL_PAGE_NOT_CONFIRMED")
     duplicate_ids = [
-        {"broker_order_id": broker_id, "first_capture_id": first_seen[0], "first_record_index": first_seen[1]}
-        for broker_id, first_seen in seen_ids.items()
-        if sum(
-            1 for page in pages
-            for record in (
-                json.loads(page.raw_payload_json)
-                if isinstance(json.loads(page.raw_payload_json), list)
-                else [json.loads(page.raw_payload_json)]
-            )
-            if str(_read_path(record, broker_order_id_path) or "").strip() == broker_id
-        ) > 1
+        {
+            "broker_order_id": broker_id,
+            "occurrences": [
+                {"capture_id": capture_id, "record_index": record_index}
+                for capture_id, record_index in locations
+            ],
+        }
+        for broker_id, locations in occurrences.items()
+        if len(locations) > 1
     ]
     if duplicate_ids:
         issues.append("DUPLICATE_BROKER_ORDER_ID_ACROSS_PAGES")
