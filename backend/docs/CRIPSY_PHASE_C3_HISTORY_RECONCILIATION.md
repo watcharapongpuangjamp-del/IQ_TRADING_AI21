@@ -96,3 +96,14 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - The evidence snapshot's stored schema profile must exactly match the Practice capture's schema profile. A valid evidence package from a different capture schema is blocked.
 - New tests cover contradictory semantics, mixed approval, evidence tampering, and cross-schema evidence reuse.
 - This is an integrity and consistency control, not cryptographic proof of source authenticity: source references remain operator-provided and must be independently checked.
+
+
+## C3.15 — Practice History Workflow Orchestrator
+
+- Added `history_workflow_orchestrator.py` to expose a staged workflow report: Practice capture, evidence integrity, schema binding, mapping review, capture validation, order reconciliation, local audit persistence, and learning admission.
+- New authenticated endpoint: `POST /api/v1/market/closed-position-history/captures/{capture_id}/workflow?evidence_id={evidence_id}`.
+- The endpoint reads only stored Practice captures, approved mapping evidence, and local orders marked `PRACTICE`. It does not call the broker.
+- Successful reconciliation results are persisted to the local audit table. Blocked workflows do not persist reconciliation rows and identify the blocking stage/reason.
+- The response includes counts for records, identity matches, mismatches, and validation failures.
+- The report explicitly keeps learning admission disabled and confirms no order mutation or model training.
+- Added tests for completed, blocked mapping-review, and non-Practice workflows.
