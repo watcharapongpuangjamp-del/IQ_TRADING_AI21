@@ -1,6 +1,7 @@
 """Read-only, fail-closed reconciliation of captured Practice history."""
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict
 from typing import Any, Iterable
@@ -38,8 +39,22 @@ def build_capture_reconciliation(
 
     try:
         profile = json.loads(capture.schema_profile_json)
+        evidence_profile = json.loads(evidence_snapshot.schema_profile_json)
         mapping_data = json.loads(evidence_snapshot.mapping_json)
         evidence_data = json.loads(evidence_snapshot.evidence_json)
+        digest_input = json.dumps({
+            "schema_profile": evidence_profile,
+            "mapping": mapping_data,
+            "evidence": evidence_data.get("items", []),
+            "reviewer": evidence_data.get("reviewer", ""),
+            "approved": bool(evidence_data.get("approved", False)),
+            "source_version": evidence_data.get("source_version", ""),
+        }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        actual_digest = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
+        if actual_digest != evidence_snapshot.evidence_sha256:
+            return {**base, "status": "BLOCKED_EVIDENCE_INTEGRITY", "issues": ["EVIDENCE_DIGEST_MISMATCH"], "results": []}
+        if evidence_profile != profile:
+            return {**base, "status": "BLOCKED_SCHEMA_PROFILE_MISMATCH", "issues": ["EVIDENCE_SCHEMA_PROFILE_MISMATCH"], "results": []}
         mapping = HistoryFieldMapping(**mapping_data)
         evidence_items = evidence_data.get("items", [])
         evidence = [FieldEvidence(**item) for item in evidence_items]
