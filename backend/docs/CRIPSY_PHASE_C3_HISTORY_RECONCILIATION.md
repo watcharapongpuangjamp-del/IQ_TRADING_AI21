@@ -118,3 +118,14 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - Added authenticated read-only endpoint: `GET /api/v1/market/closed-position-history/workflows/{batch_id}/audit?limit=100` to retrieve persisted local audit rows.
 - The workflow still persists audit rows only after the reconciliation inspector completes its structural/mapping checks. No broker mutation or model training is performed.
 - GitHub combined status returned no CI status checks for the latest update. Runtime pytest/unittest execution remains outstanding.
+
+
+## C3.17 — Capture Integrity, Stable Validation Binding, and Reconciliation Counters
+
+- Recompute SHA-256 over the canonical captured raw payload before reconciliation. A modified payload is blocked as `BLOCKED_CAPTURE_INTEGRITY`.
+- Require the approval flag stored in the evidence snapshot body to agree with the database approval column, in addition to verifying the evidence digest.
+- Attach each validation result to its broker record by exact Broker Order ID rather than list position. This prevents appended local-order-not-in-history rows from shifting validation results onto the wrong broker record.
+- Expand workflow counters to report unmatched broker records, duplicate/ambiguous matches, and local orders absent from the requested history page separately from field mismatches.
+- Added tests for capture tampering, approval-state disagreement, validation-to-record association, and duplicate/missing-page summary counters.
+- This remains local, read-only processing. It does not prove that broker field semantics are authentic; source references still require independent operator verification.
+- Runtime tests and real Practice account capture have not yet been executed in this environment.
