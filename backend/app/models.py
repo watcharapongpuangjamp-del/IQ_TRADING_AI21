@@ -185,7 +185,7 @@ class PracticeHistoryCaptureModel(Base):
     __tablename__ = "practice_history_captures"
 
     capture_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    payload_sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    payload_sha256: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     connector: Mapped[str] = mapped_column(String(40), nullable=False)
     account_type: Mapped[str] = mapped_column(String(20), nullable=False)
     requested_limit: Mapped[int] = mapped_column(Integer, nullable=False)
