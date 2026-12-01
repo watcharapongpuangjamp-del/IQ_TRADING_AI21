@@ -53,6 +53,12 @@ def ensure_schema_migrations(target_engine) -> None:
         for col_name, col_def in job_migrations:
             if col_name not in job_existing:
                 conn.execute(text(f"ALTER TABLE practice_history_sync_jobs ADD COLUMN {col_name} {col_def}"))
+        # Recover legacy RUNNING rows created before leases existed.
+        conn.execute(text("""
+            UPDATE practice_history_sync_jobs
+            SET lease_expires_at = '1970-01-01 00:00:00'
+            WHERE status = 'RUNNING' AND lease_expires_at IS NULL
+        """))
 
         conn.execute(
             text("UPDATE orders SET correlation_id = 'corr_' || order_id WHERE correlation_id IS NULL OR correlation_id = ''")
