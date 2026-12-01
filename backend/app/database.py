@@ -25,6 +25,7 @@ def ensure_schema_migrations(target_engine) -> None:
         return
 
     with target_engine.begin() as conn:
+        conn.execute(text("INSERT OR IGNORE INTO practice_history_sync_queue_lock (id, lock_version) VALUES (1, 0)"))
         cols_res = conn.execute(text("PRAGMA table_info(orders)")).fetchall()
         existing_cols = {row[1] for row in cols_res}
         migrations = [
