@@ -45,7 +45,10 @@ def save_practice_history_capture(
     profile_json = _canonical(profile)
     digest = hashlib.sha256(payload_bytes).hexdigest()
     existing = db.scalar(select(PracticeHistoryCaptureModel).where(
-        PracticeHistoryCaptureModel.payload_sha256 == digest
+        PracticeHistoryCaptureModel.payload_sha256 == digest,
+        PracticeHistoryCaptureModel.requested_limit == int(limit),
+        PracticeHistoryCaptureModel.requested_offset == int(offset),
+        PracticeHistoryCaptureModel.instrument_filter == instrument,
     ))
     if existing is not None:
         return existing, False
