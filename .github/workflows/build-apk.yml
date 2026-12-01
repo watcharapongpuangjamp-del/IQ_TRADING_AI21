@@ -6,6 +6,7 @@ on:
       - main
       - master
       - develop
+      - feature/cripsy-c1-fixed-snapshot
     tags:
       - "v*"
   pull_request:
@@ -14,6 +15,7 @@ on:
       - master
       - feature/cripsy-practice-balance-phase-b2
       - feature/cripsy-market-data-api-phase-b3
+      - feature/cripsy-c1-fixed-snapshot
   workflow_dispatch:
     inputs:
       run_tests:
