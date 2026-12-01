@@ -203,3 +203,12 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - Important limitation: this lease protects queue ownership, but a process pause longer than the lease window or a long broker call that prevents heartbeat scheduling can still cause a duplicate read-only scan. Captures/checkpoints remain idempotent and read-only; multi-process stress tests and SQLite datetime behavior still require runtime verification.
 - Enqueue overlap detection is still a read-then-insert operation and is not protected by a database uniqueness/locking primitive; concurrent enqueue requests may race. This is tracked for the next hardening pass.
 - Runtime tests, migration tests against an existing database, multi-process recovery tests, and real Practice account validation have not been run in this environment.
+
+
+### C3.24 — Atomic Enqueue Serialization
+
+- Added a singleton local SQL mutex row for sync-job enqueue operations. The enqueue endpoint performs a write to this row before checking active scope conflicts and inserting a new job.
+- On SQLite, the write transaction serializes concurrent enqueue attempts across API processes; the overlap check and job insert are committed in the same transaction.
+- All-instrument jobs continue to conflict with every instrument-specific job, and instrument-specific jobs conflict with the same instrument or an all-instrument job.
+- The lock row is initialized idempotently during SQLite schema migration. No remote queue or cloud persistence is introduced.
+- Runtime concurrency tests and lock-contention behavior still require execution against the target SQLite deployment.
