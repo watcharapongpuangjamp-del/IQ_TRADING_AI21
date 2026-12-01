@@ -259,5 +259,30 @@ class CripsyHistoryApiTests(unittest.TestCase):
 
 
 
+    def test_pagination_audit_endpoint_requires_bearer_token(self):
+        app, connector = self.make_app()
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/market/closed-position-history/pagination-audit?evidence_id=hme_missing",
+                json={"capture_ids": ["phc_missing"]},
+            )
+        self.assertEqual(response.status_code, 401)
+
+    def test_pagination_audit_endpoint_rejects_empty_capture_list(self):
+        app, connector = self.make_app()
+        with (
+            patch.object(connector, "connect", new=AsyncMock(return_value=True)),
+            patch.object(connector, "disconnect", new=AsyncMock()),
+            TestClient(app) as client,
+        ):
+            response = client.post(
+                "/api/v1/market/closed-position-history/pagination-audit?evidence_id=hme_missing",
+                json={"capture_ids": []},
+                headers={"Authorization": "Bearer test-api-token"},
+            )
+        self.assertEqual(response.status_code, 400)
+
+
+
 if __name__ == "__main__":
     unittest.main()
