@@ -15,7 +15,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
@@ -188,11 +188,27 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                         .limit(1)
                     )
                     if job is not None:
-                        job.status = "RUNNING"
-                        job.attempts += 1
-                        job.started_at = datetime.now(timezone.utc)
-                        job.updated_at = datetime.now(timezone.utc)
+                        # Conditional SQLite claim: a second worker cannot claim the same job.
+                        claim_time = datetime.now(timezone.utc)
+                        claimed = db.execute(
+                            update(PracticeHistorySyncJobModel)
+                            .where(
+                                PracticeHistorySyncJobModel.job_id == job.job_id,
+                                PracticeHistorySyncJobModel.status == "QUEUED",
+                            )
+                            .values(
+                                status="RUNNING",
+                                attempts=PracticeHistorySyncJobModel.attempts + 1,
+                                started_at=claim_time,
+                                updated_at=claim_time,
+                            )
+                            .execution_options(synchronize_session=False)
+                        )
                         db.commit()
+                        if claimed.rowcount != 1:
+                            job = None
+                            continue
+                        db.refresh(job)
                         try:
                             result = await run_practice_history_sync(
                                 evidence_id=job.evidence_id,
@@ -648,9 +664,19 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mapping evidence snapshot not found.")
         if not evidence.approved:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mapping evidence is not approved.")
+        # An all-instrument job overlaps every instrument-specific job.
+        overlap = (
+            PracticeHistorySyncJobModel.instrument_filter.is_(None)
+            if instrument is None
+            else or_(
+                PracticeHistorySyncJobModel.instrument_filter == instrument,
+                PracticeHistorySyncJobModel.instrument_filter.is_(None),
+            )
+        )
         pending = db.scalar(select(PracticeHistorySyncJobModel).where(
             PracticeHistorySyncJobModel.status.in_(["QUEUED", "RUNNING"]),
-            PracticeHistorySyncJobModel.instrument_filter == instrument,
+            overlap if instrument is not None else
+            PracticeHistorySyncJobModel.job_id.is_not(None),
         ).limit(1))
         if pending is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A sync job is already queued or running for this instrument.")
