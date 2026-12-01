@@ -51,6 +51,7 @@ from app.repositories.historical_candles import HistoricalCandleRepository
 from app.connectors.history_reconciliation_inspector import build_capture_reconciliation
 from app.connectors.history_workflow_orchestrator import build_history_workflow_report
 from app.connectors.history_pagination import audit_history_pages
+from app.connectors.history_incremental_sync import build_incremental_sync_plan, save_incremental_sync_checkpoint
 from app.repositories.history_mapping_evidence import save_mapping_evidence
 from app.repositories.history_reconciliation_audit import list_reconciliation_results, save_reconciliation_results
 from app.repositories.practice_history_capture import (
@@ -549,6 +550,117 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         report["evidence_id"] = evidence_id
         report["capture_ids"] = capture_ids
         return report
+
+    @application.get(
+        "/api/v1/market/closed-position-history/sync-plan",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def get_practice_history_sync_plan(
+        page_limit: int = Query(default=50, ge=1, le=100),
+        max_pages: int = Query(default=10, ge=1, le=50),
+        instrument: str | None = Query(default=None, min_length=3, max_length=20),
+        db: Session = Depends(get_db),
+    ) -> Dict[str, object]:
+        """Return a local incremental scan plan; does not call the broker."""
+        from app.models import PracticeHistorySyncStateModel
+        state = db.get(PracticeHistorySyncStateModel, f"PRACTICE::{instrument or '*'}")
+        try:
+            return build_incremental_sync_plan(
+                state, page_limit=page_limit, instrument_filter=instrument, max_pages=max_pages
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    @application.post(
+        "/api/v1/market/closed-position-history/sync-checkpoint",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def checkpoint_practice_history_sync(
+        payload: Dict[str, object],
+        evidence_id: str = Query(..., min_length=8, max_length=64),
+        db: Session = Depends(get_db),
+    ) -> Dict[str, object]:
+        """Advance the local sync checkpoint only after a complete, clean page audit."""
+        capture_ids = payload.get("capture_ids")
+        if not isinstance(capture_ids, list) or not capture_ids or len(capture_ids) > 200:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="capture_ids must contain 1 to 200 IDs.")
+        if any(not isinstance(value, str) or not value.strip() for value in capture_ids) or len(set(capture_ids)) != len(capture_ids):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Capture IDs must be unique non-empty strings.")
+        from app.models import HistoryMappingEvidenceModel
+        evidence_snapshot = db.get(HistoryMappingEvidenceModel, evidence_id)
+        if evidence_snapshot is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mapping evidence snapshot not found.")
+        try:
+            evidence_profile = json.loads(evidence_snapshot.schema_profile_json)
+            mapping_data = json.loads(evidence_snapshot.mapping_json)
+            evidence_data = json.loads(evidence_snapshot.evidence_json)
+            digest_input = json.dumps({
+                "schema_profile": evidence_profile,
+                "mapping": mapping_data,
+                "evidence": evidence_data.get("items", []),
+                "reviewer": evidence_data.get("reviewer", ""),
+                "approved": bool(evidence_data.get("approved", False)),
+                "source_version": evidence_data.get("source_version", ""),
+            }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            evidence_digest = __import__("hashlib").sha256(digest_input.encode("utf-8")).hexdigest()
+            if not evidence_snapshot.approved or evidence_data.get("approved") is not True or evidence_digest != evidence_snapshot.evidence_sha256:
+                raise ValueError("Evidence approval or digest verification failed.")
+            from app.connectors.history_mapping import HistoryFieldMapping
+            from app.connectors.history_mapping_review import FieldEvidence, review_history_mapping
+            mapping = HistoryFieldMapping(**mapping_data)
+            field_evidence = [FieldEvidence(**item) for item in evidence_data.get("items", [])]
+            review = review_history_mapping(mapping, field_evidence, evidence_profile)
+            if not review.accepted:
+                raise ValueError("Mapping evidence review is not accepted.")
+        except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mapping evidence failed integrity checks.")
+        captures = []
+        for capture_id in capture_ids:
+            capture = get_practice_history_capture(db, capture_id)
+            if capture is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"History capture not found: {capture_id}")
+            if json.loads(capture.schema_profile_json) != evidence_profile:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Capture schema does not match mapping evidence.")
+            captures.append(capture)
+        report = audit_history_pages(captures, broker_order_id_path=mapping.order_id)
+        if report["status"] != "PAGINATION_COMPLETE_READ_ONLY":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"message": "Pagination audit is not complete; checkpoint was not advanced.", "report": report})
+        ids = []
+        for capture in captures:
+            raw = json.loads(capture.raw_payload_json)
+            records = raw if isinstance(raw, list) else [raw]
+            for record in records:
+                value = record
+                for part in mapping.order_id.split("."):
+                    value = value.get(part) if isinstance(value, dict) else None
+                if value is not None:
+                    ids.append(str(value).strip())
+        terminal_capture = max(captures, key=lambda item: item.requested_offset)
+        try:
+            state = save_incremental_sync_checkpoint(
+                db,
+                instrument_filter=terminal_capture.instrument_filter,
+                page_limit=terminal_capture.requested_limit,
+                capture_id=terminal_capture.capture_id,
+                payload_sha256=terminal_capture.payload_sha256,
+                broker_order_ids=ids,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        return {
+            "status": "CHECKPOINT_ADVANCED",
+            "sync_key": state.sync_key,
+            "last_capture_id": state.last_capture_id,
+            "last_payload_sha256": state.last_payload_sha256,
+            "known_broker_order_ids": len(json.loads(state.recent_broker_ids_json)),
+            "last_completed_at": state.last_completed_at.isoformat() if state.last_completed_at else None,
+            "next_scan_starts_at_offset": 0,
+            "strategy": "OVERLAPPING_HEAD_SCAN",
+            "read_only": True,
+            "learning_eligible": False,
+        }
 
     @application.get(
         "/api/v1/market/closed-position-history/workflows/{batch_id}/audit",
