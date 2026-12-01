@@ -90,3 +90,15 @@ def test_review_rejects_mixed_approval_records_for_same_field():
     result = review_history_mapping(mapping, evidence, profile("id", "symbol"))
     assert not result.accepted
     assert "ORDER_ID_EVIDENCE_NOT_APPROVED" in result.issues
+
+
+
+def test_review_rejects_malformed_provenance_without_raising():
+    mapping = HistoryFieldMapping("id", "symbol")
+    evidence = [
+        FieldEvidence("id", "broker_order_id", "identifier", None, "operator", True),
+        ev("symbol", "instrument", "symbol"),
+    ]
+    result = review_history_mapping(mapping, evidence, profile("id", "symbol"))
+    assert not result.accepted
+    assert "ORDER_ID_EVIDENCE_NOT_APPROVED" in result.issues
