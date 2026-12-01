@@ -177,3 +177,23 @@ class HistoryReconciliationAuditModel(Base):
     reason: Mapped[str] = mapped_column(String(512), nullable=False)
     evidence_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class PracticeHistoryCaptureModel(Base):
+    """Local-only immutable snapshot of a raw Practice history response."""
+
+    __tablename__ = "practice_history_captures"
+
+    capture_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload_sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    connector: Mapped[str] = mapped_column(String(40), nullable=False)
+    account_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    requested_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    requested_offset: Mapped[int] = mapped_column(Integer, nullable=False)
+    instrument_filter: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    record_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    raw_payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    schema_profile_json: Mapped[str] = mapped_column(Text, nullable=False)
+    schema_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expiry_confirmation_available: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
