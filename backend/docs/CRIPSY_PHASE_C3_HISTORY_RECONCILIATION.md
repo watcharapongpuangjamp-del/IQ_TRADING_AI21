@@ -191,3 +191,15 @@ JSON export preserves the original records and schema profile. CSV export uses o
 - Removed the unconditional startup reset of every RUNNING row because it could steal work from another live API process.
 - Enqueue conflict checks treat an all-instrument job as overlapping every instrument-specific job.
 - Lease-based recovery of genuinely abandoned RUNNING jobs, worker heartbeat, multi-process integration verification, and Pause/Resume/Cancel remain outstanding. Runtime tests and Practice-session validation have not been run here.
+
+
+### C3.23 — Lease-Based Queue Recovery and Worker Heartbeat
+
+- Added local SQL lease ownership fields to each sync job: worker ID, lease expiry, and heartbeat timestamp. Existing SQLite databases receive idempotent column migrations.
+- The worker claims either a due QUEUED job or a RUNNING job whose lease has expired. Claiming remains a conditional SQL update, so two workers cannot both acquire the same current lease.
+- A worker renews its lease every 20 seconds with a 90-second expiry while the bounded history scan is executing. A process that terminates without cleanup eventually leaves an expired lease that another worker can reclaim.
+- Terminal and retry transitions clear lease ownership. A worker only finalizes an exception path while it still owns the job.
+- Recovery is lease-based, not immediate startup reset. A RUNNING job with a valid lease is left untouched.
+- Important limitation: this lease protects queue ownership, but a process pause longer than the lease window or a long broker call that prevents heartbeat scheduling can still cause a duplicate read-only scan. Captures/checkpoints remain idempotent and read-only; multi-process stress tests and SQLite datetime behavior still require runtime verification.
+- Enqueue overlap detection is still a read-then-insert operation and is not protected by a database uniqueness/locking primitive; concurrent enqueue requests may race. This is tracked for the next hardening pass.
+- Runtime tests, migration tests against an existing database, multi-process recovery tests, and real Practice account validation have not been run in this environment.
