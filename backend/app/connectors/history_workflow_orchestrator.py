@@ -22,26 +22,26 @@ def build_history_workflow_report(reconciliation_report: dict[str, Any]) -> dict
         "BLOCKED_CAPTURE_INVALID": ("capture_validation", "CAPTURE_PAYLOAD_INVALID"),
     }
     blocked_stage, blocked_reason = blocked_map.get(status, (None, None))
+    results = reconciliation_report.get("results", [])
+    validation_failures = sum(1 for item in results if item.get("validation_valid") is False)
     stages = [
         {"stage": "practice_capture", "status": "PASSED" if status != "REJECTED_NON_PRACTICE_CAPTURE" else "BLOCKED"},
         {"stage": "mapping_evidence", "status": "BLOCKED" if blocked_stage == "mapping_evidence" else ("PASSED" if completed else "NOT_REACHED")},
         {"stage": "evidence_integrity", "status": "BLOCKED" if blocked_stage == "evidence_integrity" else ("PASSED" if completed else "NOT_REACHED")},
         {"stage": "schema_binding", "status": "BLOCKED" if blocked_stage == "schema_binding" else ("PASSED" if completed else "NOT_REACHED")},
         {"stage": "mapping_review", "status": "BLOCKED" if blocked_stage == "mapping_review" else ("PASSED" if completed else "NOT_REACHED")},
-        {"stage": "capture_validation", "status": "BLOCKED" if blocked_stage == "capture_validation" else ("PASSED" if completed else "NOT_REACHED")},
+        {"stage": "capture_validation", "status": "BLOCKED" if blocked_stage == "capture_validation" else ("REVIEW_REQUIRED" if completed and validation_failures else ("PASSED" if completed else "NOT_REACHED"))},
         {"stage": "order_reconciliation", "status": "PASSED" if completed else "NOT_REACHED"},
         {"stage": "local_audit_persistence", "status": "PENDING"},
         {"stage": "learning_admission", "status": "DISABLED"},
     ]
-    results = reconciliation_report.get("results", [])
-    validation_failures = sum(1 for item in results if item.get("validation_valid") is False)
     identity_matches = sum(1 for item in results if item.get("identity_matched"))
     mismatches = sum(1 for item in results if "MISMATCH" in str(item.get("status", "")))
     return {
         "workflow_id": reconciliation_report.get("batch_id"),
         "capture_id": reconciliation_report.get("capture_id"),
         "evidence_id": reconciliation_report.get("evidence_id"),
-        "status": "COMPLETED_READ_ONLY" if completed else "BLOCKED",
+        "status": ("COMPLETED_WITH_VALIDATION_ISSUES" if validation_failures else "COMPLETED_READ_ONLY") if completed else "BLOCKED",
         "blocked_stage": blocked_stage,
         "blocked_reason": blocked_reason,
         "stages": stages,
