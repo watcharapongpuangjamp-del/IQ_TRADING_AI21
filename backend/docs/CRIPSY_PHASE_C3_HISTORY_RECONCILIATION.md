@@ -15,3 +15,7 @@ Matching requires an exact mapped broker order ID and exact instrument. Duplicat
 
 ## Safety
 This feature is read-only. It does not place, cancel, sell or resubmit orders. It does not mark C3.0 expiry as VERIFIED, authorize LIVE, or enable model training. Practice connector guards remain in force.
+
+## API contract tests
+
+The API test suite covers missing Bearer authorization, rejection of non-Cripsy connectors, disconnected Practice sessions, invalid instrument formats, and successful read-only history forwarding with query parameters. These tests use a mocked connector and do not replace a real Practice-session payload validation.
