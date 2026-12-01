@@ -64,3 +64,29 @@ def test_review_rejects_missing_required_mapping():
     )
     assert not result.accepted
     assert "ORDER_ID_MAPPING_REQUIRED" in result.issues
+
+
+
+def test_review_rejects_conflicting_semantics_even_with_an_approved_row():
+    mapping = HistoryFieldMapping("id", "symbol")
+    evidence = [
+        ev("id", "broker_order_id", "identifier"),
+        ev("id", "opened_at", "unix_ms"),
+        ev("symbol", "instrument", "symbol"),
+    ]
+    result = review_history_mapping(mapping, evidence, profile("id", "symbol"))
+    assert not result.accepted
+    assert "ORDER_ID_EVIDENCE_CONFLICT" in result.issues
+    assert result.mapping is None
+
+
+def test_review_rejects_mixed_approval_records_for_same_field():
+    mapping = HistoryFieldMapping("id", "symbol")
+    evidence = [
+        ev("id", "broker_order_id", "identifier", approved=True),
+        ev("id", "broker_order_id", "identifier", approved=False),
+        ev("symbol", "instrument", "symbol"),
+    ]
+    result = review_history_mapping(mapping, evidence, profile("id", "symbol"))
+    assert not result.accepted
+    assert "ORDER_ID_EVIDENCE_NOT_APPROVED" in result.issues
