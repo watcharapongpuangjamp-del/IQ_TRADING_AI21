@@ -32,6 +32,13 @@ def build_capture_reconciliation(
     }
     if capture.account_type != "PRACTICE":
         return {**base, "status": "REJECTED_NON_PRACTICE_CAPTURE", "issues": ["PRACTICE_CAPTURE_REQUIRED"], "results": []}
+    try:
+        capture_payload = json.loads(capture.raw_payload_json)
+        capture_digest = hashlib.sha256(json.dumps(capture_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")).hexdigest()
+        if capture_digest != capture.payload_sha256:
+            return {**base, "status": "BLOCKED_CAPTURE_INTEGRITY", "issues": ["CAPTURE_PAYLOAD_DIGEST_MISMATCH"], "results": []}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {**base, "status": "BLOCKED_CAPTURE_INVALID", "issues": ["CAPTURE_PAYLOAD_INVALID"], "results": []}
     if evidence_snapshot is None:
         return {**base, "status": "BLOCKED_MAPPING_EVIDENCE_REQUIRED", "issues": ["MAPPING_EVIDENCE_REQUIRED"], "results": []}
     if not evidence_snapshot.approved:
@@ -51,6 +58,8 @@ def build_capture_reconciliation(
             "source_version": evidence_data.get("source_version", ""),
         }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         actual_digest = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
+        if bool(evidence_data.get("approved", False)) != bool(evidence_snapshot.approved):
+            return {**base, "status": "BLOCKED_EVIDENCE_INTEGRITY", "issues": ["EVIDENCE_APPROVAL_STATE_MISMATCH"], "results": []}
         if actual_digest != evidence_snapshot.evidence_sha256:
             return {**base, "status": "BLOCKED_EVIDENCE_INTEGRITY", "issues": ["EVIDENCE_DIGEST_MISMATCH"], "results": []}
         if evidence_profile != profile:
@@ -72,7 +81,11 @@ def build_capture_reconciliation(
     except (TypeError, ValueError, json.JSONDecodeError):
         return {**base, "status": "BLOCKED_CAPTURE_INVALID", "issues": ["CAPTURE_PAYLOAD_INVALID"], "results": []}
 
-    validation = [validate_history_record(item) for item in normalized]
+    validation_by_broker_id = {
+        (item.broker_order_id or "").strip(): validate_history_record(item)
+        for item in normalized
+        if item.broker_order_id and item.broker_order_id.strip()
+    }
     local_refs = [
         LocalOrderReference(
             order_id=order.order_id,
@@ -86,8 +99,8 @@ def build_capture_reconciliation(
     ]
     results = reconcile_history(local_refs, normalized)
     rows = []
-    for index, result in enumerate(results):
-        validation_result = validation[index] if index < len(validation) else None
+    for result in results:
+        validation_result = validation_by_broker_id.get((result.broker_order_id or "").strip())
         rows.append({
             **asdict(result),
             "validation_valid": validation_result.valid if validation_result else None,
