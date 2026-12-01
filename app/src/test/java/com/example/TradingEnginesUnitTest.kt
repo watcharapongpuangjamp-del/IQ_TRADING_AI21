@@ -1192,14 +1192,18 @@ class TradingEnginesUnitTest {
 
         // Binary execution must fail closed for unverified durations.
         for (unsupportedDuration in listOf(60, 300)) {
-            assertThrows(IllegalArgumentException::class.java) {
+            val failure = runCatching {
                 codec.selectDurationSeconds(
                     mode = com.example.model.TradingInvestmentMode.BINARY,
                     preferredDurationSeconds = unsupportedDuration,
                     confidenceScore = 74,
                     marketRegime = "TRENDING_DOWN"
                 )
-            }
+            }.exceptionOrNull()
+            assertTrue(
+                "Unsupported Binary duration $unsupportedDuration must throw IllegalArgumentException",
+                failure is IllegalArgumentException
+            )
         }
         val selectedDuration = codec.selectDurationSeconds(
             mode = com.example.model.TradingInvestmentMode.BINARY,
