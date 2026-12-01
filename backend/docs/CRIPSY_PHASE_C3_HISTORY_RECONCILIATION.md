@@ -60,3 +60,5 @@ Authenticated endpoints:
 - `GET /api/v1/market/closed-position-history/captures/{capture_id}` — retrieve the exact stored records and schema profile
 
 This is local database persistence, not cloud storage. The original read-only history GET remains non-persistent. Raw broker payloads may contain account-related information; protect the local database and API token. Schema verification and expiry confirmation remain false until independently supported by authoritative broker documentation and observed Practice records.
+
+Capture idempotency is scoped to the payload hash plus the exact request limit, offset, and instrument filter. The same raw payload returned for a different page/filter remains a distinct capture record; `payload_sha256` always represents the raw records JSON itself.
