@@ -68,10 +68,18 @@ def review_history_mapping(
             continue
 
         matching = evidence_by_path.get(path, [])
-        valid = any(
+        # Fail closed on contradictory or incomplete attestations. A single
+        # positive row must not override a second row that assigns another
+        # meaning/unit to the same observed broker field.
+        contradictory = any(
+            item.semantic != expected_semantic or item.unit != expected_unit
+            for item in matching
+        )
+        if contradictory:
+            issues.append(f"{attribute.upper()}_EVIDENCE_CONFLICT")
+            continue
+        valid = bool(matching) and all(
             item.approved
-            and item.semantic == expected_semantic
-            and item.unit == expected_unit
             and bool(item.source_reference.strip())
             and bool(item.reviewed_by.strip())
             for item in matching
