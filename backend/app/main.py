@@ -627,6 +627,93 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return report
 
     @application.post(
+        "/api/v1/market/closed-position-history/sync-jobs",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def enqueue_practice_history_sync(
+        evidence_id: str = Query(..., min_length=8, max_length=64),
+        page_limit: int = Query(default=50, ge=1, le=100),
+        max_pages: int = Query(default=10, ge=1, le=50),
+        instrument: str | None = Query(default=None, min_length=3, max_length=20),
+        db: Session = Depends(get_db),
+    ) -> Dict[str, object]:
+        """Persist a bounded Practice sync job for the local background worker."""
+        if instrument and not INSTRUMENT_PATTERN.match(instrument):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid instrument format.")
+        require_cripsy_market_connector()
+        from app.models import HistoryMappingEvidenceModel, PracticeHistorySyncJobModel
+        evidence = db.get(HistoryMappingEvidenceModel, evidence_id)
+        if evidence is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mapping evidence snapshot not found.")
+        if not evidence.approved:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mapping evidence is not approved.")
+        pending = db.scalar(select(PracticeHistorySyncJobModel).where(
+            PracticeHistorySyncJobModel.status.in_(["QUEUED", "RUNNING"]),
+            PracticeHistorySyncJobModel.instrument_filter == instrument,
+        ).limit(1))
+        if pending is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A sync job is already queued or running for this instrument.")
+        job_id = f"phsj_{uuid4().hex}"
+        job = PracticeHistorySyncJobModel(
+            job_id=job_id,
+            evidence_id=evidence_id,
+            instrument_filter=instrument,
+            page_limit=page_limit,
+            max_pages=max_pages,
+            status="QUEUED",
+            attempts=0,
+            max_attempts=3,
+            last_error="",
+            result_json="{}",
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+        )
+        db.add(job)
+        db.commit()
+        return {
+            "job_id": job.job_id,
+            "status": job.status,
+            "attempts": job.attempts,
+            "max_attempts": job.max_attempts,
+            "account_type": "PRACTICE",
+            "instrument": instrument,
+            "read_only": True,
+            "learning_eligible": False,
+        }
+
+    @application.get(
+        "/api/v1/market/closed-position-history/sync-jobs/{job_id}",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def get_practice_history_sync_job(
+        job_id: str,
+        db: Session = Depends(get_db),
+    ) -> Dict[str, object]:
+        from app.models import PracticeHistorySyncJobModel
+        job = db.get(PracticeHistorySyncJobModel, job_id)
+        if job is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sync job not found.")
+        try:
+            result = json.loads(job.result_json)
+        except (TypeError, ValueError):
+            result = {}
+        return {
+            "job_id": job.job_id,
+            "status": job.status,
+            "attempts": job.attempts,
+            "max_attempts": job.max_attempts,
+            "last_error": job.last_error,
+            "result": result,
+            "created_at": job.created_at.isoformat() if job.created_at else None,
+            "started_at": job.started_at.isoformat() if job.started_at else None,
+            "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+            "read_only": True,
+            "learning_eligible": False,
+        }
+
+    @application.post(
         "/api/v1/market/closed-position-history/sync-run",
         dependencies=[Depends(verify_bearer_token)],
         tags=["Market Data", "History Audit"],
