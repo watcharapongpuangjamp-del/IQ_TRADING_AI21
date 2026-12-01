@@ -44,6 +44,11 @@ from app.ml.registry import ModelRegistryService
 from app.ml.trainer import ModelTrainer, ValidationGatePolicy
 from app.models import ModelRegistryModel, OrderRecordModel, RiskPolicyModel, TradingStateModel
 from app.repositories.historical_candles import HistoricalCandleRepository
+from app.repositories.practice_history_capture import (
+    get_practice_history_capture,
+    list_practice_history_captures,
+    save_practice_history_capture,
+)
 from app.schemas import (
     BacktestRunRequest,
     BrokerAssetSchema,
@@ -253,6 +258,94 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cripsy closed-position history query failed.") from exc
+
+    @application.post(
+        "/api/v1/market/closed-position-history/captures",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def capture_closed_position_history(
+        limit: int = Query(default=50, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=10000),
+        instrument: str | None = Query(default=None, min_length=3, max_length=20),
+        db: Session = Depends(get_db),
+    ) -> Dict[str, object]:
+        """Capture an immutable local snapshot of Cripsy Practice history."""
+        if instrument and not INSTRUMENT_PATTERN.match(instrument):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid instrument format.")
+        active = require_cripsy_market_connector()
+        try:
+            response = await active.get_closed_position_history(limit, offset, instrument)
+            row, created = save_practice_history_capture(
+                db, response=response, limit=limit, offset=offset, instrument=instrument
+            )
+            return {
+                "capture_id": row.capture_id,
+                "payload_sha256": row.payload_sha256,
+                "record_count": row.record_count,
+                "created": created,
+                "account_type": row.account_type,
+                "schema_verified": row.schema_verified,
+                "expiry_confirmation_available": row.expiry_confirmation_available,
+                "created_at": row.created_at.isoformat(),
+                "read_only": True,
+            }
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except (ConnectionError,) as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Practice history capture failed.") from exc
+
+    @application.get(
+        "/api/v1/market/closed-position-history/captures",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def list_closed_position_history_captures(
+        limit: int = Query(default=50, ge=1, le=200),
+        db: Session = Depends(get_db),
+    ) -> List[Dict[str, object]]:
+        rows = list_practice_history_captures(db, limit)
+        return [{
+            "capture_id": row.capture_id,
+            "payload_sha256": row.payload_sha256,
+            "record_count": row.record_count,
+            "account_type": row.account_type,
+            "schema_verified": row.schema_verified,
+            "expiry_confirmation_available": row.expiry_confirmation_available,
+            "created_at": row.created_at.isoformat(),
+        } for row in rows]
+
+    @application.get(
+        "/api/v1/market/closed-position-history/captures/{capture_id}",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def get_closed_position_history_capture(
+        capture_id: str,
+        db: Session = Depends(get_db),
+    ) -> Dict[str, object]:
+        row = get_practice_history_capture(db, capture_id)
+        if row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="History capture not found.")
+        return {
+            "capture_id": row.capture_id,
+            "payload_sha256": row.payload_sha256,
+            "record_count": row.record_count,
+            "account_type": row.account_type,
+            "requested_limit": row.requested_limit,
+            "requested_offset": row.requested_offset,
+            "instrument_filter": row.instrument_filter,
+            "raw_records": __import__("json").loads(row.raw_payload_json),
+            "schema_profile": __import__("json").loads(row.schema_profile_json),
+            "schema_verified": row.schema_verified,
+            "expiry_confirmation_available": row.expiry_confirmation_available,
+            "created_at": row.created_at.isoformat(),
+            "read_only": True,
+        }
 
     @application.get(
         "/api/v1/market/assets",
