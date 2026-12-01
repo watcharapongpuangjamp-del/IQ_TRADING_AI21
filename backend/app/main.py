@@ -206,6 +206,26 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 try:
                     from app.models import PracticeHistorySyncJobModel
                     now = datetime.now(timezone.utc)
+                    # Expired jobs that exhausted their retry budget fail closed.
+                    db.execute(
+                        update(PracticeHistorySyncJobModel)
+                        .where(
+                            PracticeHistorySyncJobModel.status == "RUNNING",
+                            PracticeHistorySyncJobModel.lease_expires_at.is_not(None),
+                            PracticeHistorySyncJobModel.lease_expires_at <= now,
+                            PracticeHistorySyncJobModel.attempts >= PracticeHistorySyncJobModel.max_attempts,
+                        )
+                        .values(
+                            status="FAILED",
+                            last_error="LEASE_EXPIRED_MAX_ATTEMPTS",
+                            worker_id=None,
+                            lease_expires_at=None,
+                            heartbeat_at=None,
+                            completed_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    db.commit()
                     job = db.scalar(
                         select(PracticeHistorySyncJobModel)
                         .where(
