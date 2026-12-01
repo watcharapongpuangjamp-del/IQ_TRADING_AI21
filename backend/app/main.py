@@ -525,7 +525,14 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             evidence_digest = __import__("hashlib").sha256(digest_input.encode("utf-8")).hexdigest()
             if evidence_digest != evidence_snapshot.evidence_sha256 or evidence_data.get("approved") is not True:
                 raise ValueError("Evidence integrity or approval state mismatch.")
-            broker_id_path = mapping_data.get("order_id")
+            from app.connectors.history_mapping import HistoryFieldMapping
+            from app.connectors.history_mapping_review import FieldEvidence, review_history_mapping
+            reviewed_mapping = HistoryFieldMapping(**mapping_data)
+            reviewed_evidence = [FieldEvidence(**item) for item in evidence_data.get("items", [])]
+            mapping_review = review_history_mapping(reviewed_mapping, reviewed_evidence, evidence_profile)
+            if not mapping_review.accepted:
+                raise ValueError("Mapping review is not accepted.")
+            broker_id_path = reviewed_mapping.order_id
             if not isinstance(broker_id_path, str) or not broker_id_path.strip():
                 raise ValueError("Broker order ID mapping is missing.")
         except (TypeError, ValueError, KeyError, json.JSONDecodeError):
