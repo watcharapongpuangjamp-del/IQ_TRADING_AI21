@@ -49,7 +49,7 @@ from app.ml.trainer import ModelTrainer, ValidationGatePolicy
 from app.models import ModelRegistryModel, OrderRecordModel, RiskPolicyModel, TradingStateModel
 from app.repositories.historical_candles import HistoricalCandleRepository
 from app.connectors.history_reconciliation_inspector import build_capture_reconciliation
-from app.repositories.history_mapping_evidence import list_mapping_evidence
+from app.repositories.history_mapping_evidence import save_mapping_evidence
 from app.repositories.history_reconciliation_audit import save_reconciliation_results
 from app.repositories.practice_history_capture import (
     get_practice_history_capture,
@@ -431,6 +431,47 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "schema_profile": json.loads(row.schema_profile_json),
             "schema_verified": row.schema_verified,
             "expiry_confirmation_available": row.expiry_confirmation_available,
+            "created_at": row.created_at.isoformat(),
+            "read_only": True,
+        }
+
+    @application.post(
+        "/api/v1/market/closed-position-history/mapping-evidence",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Market Data", "History Audit"],
+    )
+    async def create_history_mapping_evidence(
+        payload: Dict[str, object],
+        db: Session = Depends(get_db),
+    ) -> Dict[str, object]:
+        """Persist an explicitly reviewed mapping snapshot in the local database."""
+        required = ("schema_profile", "mapping", "evidence", "reviewer", "approved", "source_version")
+        if any(key not in payload for key in required):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Required mapping evidence fields are missing.")
+        if not isinstance(payload["schema_profile"], dict) or not isinstance(payload["mapping"], dict):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Schema profile and mapping must be objects.")
+        if not isinstance(payload["evidence"], list) or not isinstance(payload["approved"], bool):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Evidence must be an array and approved must be boolean.")
+        if not isinstance(payload["reviewer"], str) or not isinstance(payload["source_version"], str):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Reviewer and source version must be strings.")
+        try:
+            row = save_mapping_evidence(
+                db,
+                schema_profile=payload["schema_profile"],
+                mapping=payload["mapping"],
+                evidence=payload["evidence"],
+                reviewer=payload["reviewer"],
+                approved=payload["approved"],
+                source_version=payload["source_version"],
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        return {
+            "evidence_id": row.evidence_id,
+            "evidence_sha256": row.evidence_sha256,
+            "approved": row.approved,
+            "reviewer": row.reviewer,
+            "source_version": row.source_version,
             "created_at": row.created_at.isoformat(),
             "read_only": True,
         }
