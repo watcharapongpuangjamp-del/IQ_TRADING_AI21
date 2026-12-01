@@ -44,8 +44,15 @@ def ensure_schema_migrations(target_engine) -> None:
                 conn.execute(text(f"ALTER TABLE orders ADD COLUMN {col_name} {col_def}"))
         job_cols_res = conn.execute(text("PRAGMA table_info(practice_history_sync_jobs)")).fetchall()
         job_existing = {row[1] for row in job_cols_res}
-        if "next_attempt_at" not in job_existing:
-            conn.execute(text("ALTER TABLE practice_history_sync_jobs ADD COLUMN next_attempt_at DATETIME"))
+        job_migrations = [
+            ("next_attempt_at", "DATETIME"),
+            ("worker_id", "VARCHAR(64)"),
+            ("lease_expires_at", "DATETIME"),
+            ("heartbeat_at", "DATETIME"),
+        ]
+        for col_name, col_def in job_migrations:
+            if col_name not in job_existing:
+                conn.execute(text(f"ALTER TABLE practice_history_sync_jobs ADD COLUMN {col_name} {col_def}"))
 
         conn.execute(
             text("UPDATE orders SET correlation_id = 'corr_' || order_id WHERE correlation_id IS NULL OR correlation_id = ''")
