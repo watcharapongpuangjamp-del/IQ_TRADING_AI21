@@ -179,6 +179,27 @@ class HistoryReconciliationAuditModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class PracticeHistorySyncJobModel(Base):
+    """Persistent local queue entry for bounded Practice history synchronization."""
+
+    __tablename__ = "practice_history_sync_jobs"
+
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    evidence_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    instrument_filter: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    page_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_pages: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="QUEUED", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    last_error: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    result_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
 class PracticeHistorySyncStateModel(Base):
     """Local checkpoint for incremental, read-only Practice history scans."""
 
