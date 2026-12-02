@@ -48,7 +48,7 @@ def test_review_rejects_missing_or_unapproved_semantics():
     evidence = [
         ev("id", "broker_order_id", "identifier"),
         ev("symbol", "instrument", "symbol"),
-        ev("open_time", "opened_at", "seconds", approved=False),
+        ev("open_time", "opened_at", "unix_ms", approved=False),
     ]
     result = review_history_mapping(mapping, evidence, profile("id", "symbol", "open_time"))
     assert not result.accepted
