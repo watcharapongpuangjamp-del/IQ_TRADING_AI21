@@ -18,6 +18,13 @@ engine = build_engine()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
+def create_engine_and_session(database_url: str | None = None):
+    """Create an isolated SQLAlchemy engine and session factory for tests or scoped app instances."""
+    test_engine = build_engine(database_url)
+    test_session_local = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+    return test_engine, test_session_local
+
+
 def ensure_schema_migrations(target_engine) -> None:
     """Create missing tables and idempotently backfill new SQLite columns on existing DBs."""
     Base.metadata.create_all(bind=target_engine)
