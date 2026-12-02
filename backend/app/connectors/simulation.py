@@ -96,6 +96,13 @@ class SimulationConnector(BrokerConnector):
         cache_key = f"{instrument}:{timeframe}"
         if cache_key not in self._candle_cache:
             self._candle_cache[cache_key] = self._generate_initial_candles(instrument, timeframe, max(limit, 80))
+        elif len(self._candle_cache[cache_key]) < limit:
+            # A cache first populated by a small market-data request must still satisfy
+            # a later larger history request (e.g. 120-bar backtests). Rebuild the
+            # synthetic history at the requested depth instead of returning a short slice.
+            self._candle_cache[cache_key] = self._generate_initial_candles(
+                instrument, timeframe, max(limit, 80)
+            )
         else:
             self._append_or_update_tick(cache_key, instrument, timeframe)
         return list(self._candle_cache[cache_key][-limit:])

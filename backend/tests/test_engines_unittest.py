@@ -85,6 +85,13 @@ class TestPurePythonEngines(unittest.TestCase):
         valid, reason = MarketIntelligenceEngine.validate_candles(candles)
         self.assertTrue(valid, reason)
 
+        # A later backtest/history request must grow a cache previously initialized
+        # with a smaller limit rather than silently returning only the old cache size.
+        expanded = asyncio.run(self.connector.get_candles("EUR/USD", "1m", limit=120))
+        self.assertEqual(len(expanded), 120)
+        expanded_valid, expanded_reason = MarketIntelligenceEngine.validate_candles(expanded)
+        self.assertTrue(expanded_valid, expanded_reason)
+
     def test_market_intelligence_inspects_corruption_duplicates_and_gaps(self) -> None:
         candles = asyncio.run(self.connector.get_candles("EUR/USD", "1m", limit=30))
         bad = [dict(c) for c in candles]
@@ -1097,6 +1104,12 @@ class TestPurePythonEngines(unittest.TestCase):
             self.assertTrue(dry_run["dry_run_passed"])
             self.assertTrue(dry_run["simulation_locked"])
 
+            # Binary mode must not silently fall back to Turbo when Binary metadata is absent.
+            sent_before_binary_probe = len(fake_ws.sent_open_bodies)
+            with self.assertRaises(RuntimeError):
+                await connector.submit_order("EUR/USD", "1m", "CALL", 50.0, 600, "corr_binary_unavailable")
+            self.assertEqual(len(fake_ws.sent_open_bodies), sent_before_binary_probe)
+
             order = await connector.submit_order("EUR/USD", "1m", "CALL", 50.0, 60, "corr_123")
             self.assertEqual(order.status, "PENDING")
             self.assertEqual(order.lifecycle_state, "PENDING")
@@ -1127,7 +1140,8 @@ class TestPurePythonEngines(unittest.TestCase):
         from unittest.mock import patch
         from app.config import Settings
         from app.connectors.iqoption_broker import IQOptionBrokerConnector as RealIqCls
-        from app.database import Base, create_engine_and_session, get_db
+        from sqlalchemy.orm import sessionmaker
+        from app.database import Base, build_engine, get_db
         from app.main import create_app
 
         class _MockWs:
@@ -1192,7 +1206,8 @@ class TestPurePythonEngines(unittest.TestCase):
                 broker_adapter="simulation",
                 model_artifacts_dir=str(artifacts_dir),
             )
-            test_engine, test_session_local = create_engine_and_session(test_settings.database_url)
+            test_engine = build_engine(test_settings.database_url)
+            test_session_local = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
             app = create_app(custom_settings=test_settings)
             Base.metadata.create_all(bind=test_engine)
 

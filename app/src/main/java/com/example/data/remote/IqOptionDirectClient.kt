@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import com.example.model.Candle
 import com.example.model.SUPPORTED_INSTRUMENTS
+import com.example.model.TradingInvestmentMode
 import com.example.security.SecretRedactor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -264,15 +265,28 @@ object IqOptionProtocolCodec {
         )
     }
 
+    fun optionTypeIdsForMode(mode: TradingInvestmentMode): List<Int> = when (mode) {
+        TradingInvestmentMode.BLITZ -> listOf(3) // Turbo only
+        TradingInvestmentMode.BINARY -> listOf(1) // Binary only
+        TradingInvestmentMode.DIGITAL, TradingInvestmentMode.FUTURE -> emptyList()
+    }
+
     fun resolveTradableTargets(
         instrument: String,
         expirySeconds: Int,
         initSnapshot: InitializationSnapshot?,
         cachedActiveId: Int? = null,
-        fallbackProfitPercent: Int = 85
+        fallbackProfitPercent: Int = 85,
+        allowedOptionTypeIds: List<Int>? = null,
+        allowStaticFallback: Boolean = true
     ): List<TradableActiveCandidate> {
-        val preferredType = if (expirySeconds <= 300) 3 else 1
-        val alternateType = if (preferredType == 3) 1 else 3
+        val optionTypes = allowedOptionTypeIds?.distinct().orEmpty().ifEmpty {
+            if (allowedOptionTypeIds != null) emptyList()
+            else {
+                val preferredType = if (expirySeconds <= 300) 3 else 1
+                listOf(preferredType, if (preferredType == 3) 1 else 3)
+            }
+        }
         val baseTicker = normalizeTicker(instrument)
         val explicitOtc = baseTicker.endsWith("-OTC")
         val rootTicker = baseTicker.removeSuffix("-OTC")
@@ -288,21 +302,19 @@ object IqOptionProtocolCodec {
 
         if (initSnapshot != null) {
             val openMatches = initSnapshot.candidates.filter { it.isTradableNow }
-            if (explicitOtc) {
-                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
-                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
-            } else {
-                openMatches.filter { it.normalizedTicker == rootTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
-                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
-                openMatches.filter { it.normalizedTicker == rootTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
-                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
+            for (optionType in optionTypes) {
+                if (explicitOtc) {
+                    openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == optionType }.forEach(::addCandidate)
+                } else {
+                    openMatches.filter { it.normalizedTicker == rootTicker && it.optionTypeId == optionType }.forEach(::addCandidate)
+                    openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == optionType }.forEach(::addCandidate)
+                }
             }
         }
 
-        if (ordered.isEmpty()) {
+        if (ordered.isEmpty() && allowStaticFallback && optionTypes.isNotEmpty()) {
             val fallbackIds = candidateActiveIds(instrument, cachedActiveId)
-            val types = listOf(preferredType, alternateType)
-            for (optType in types) {
+            for (optType in optionTypes) {
                 for (aid in fallbackIds) {
                     val isOtc = OTC_ACTIVE_IDS[instrument] == aid && PRIMARY_ACTIVE_IDS[instrument] != aid
                     addCandidate(
@@ -1204,7 +1216,8 @@ class IqOptionDirectClient(
         direction: String,
         amount: Double,
         expirySeconds: Int,
-        fallbackEntryPrice: Double
+        fallbackEntryPrice: Double,
+        investmentMode: TradingInvestmentMode = TradingInvestmentMode.BINARY
     ): Result<IqOptionOrderAck> = runCatching {
         val balId = practiceBalanceId
         if (!isConnected || balId == null || balId <= 0L) {
@@ -1219,18 +1232,62 @@ class IqOptionDirectClient(
             )
         }
 
+        if (investmentMode == TradingInvestmentMode.FUTURE) {
+            throw UnsupportedOperationException(
+                "โหมด FX / CFD / Futures ยังไม่มี Executor และ Settlement Protocol ที่ยืนยันแล้ว จึงปิดการส่งคำสั่งไว้"
+            )
+        }
+
+        val requestedExpirySeconds = when (investmentMode) {
+            TradingInvestmentMode.BLITZ -> 60
+            TradingInvestmentMode.BINARY -> 360
+            TradingInvestmentMode.DIGITAL -> 300
+            TradingInvestmentMode.FUTURE -> error("FUTURE mode is blocked above")
+        }
+
+        if (investmentMode == TradingInvestmentMode.DIGITAL) {
+            val digitalAck = tryPlaceDigitalOption(
+                balId = balId,
+                instrument = instrument,
+                direction = direction,
+                amount = amount,
+                expirySeconds = requestedExpirySeconds,
+                fallbackEntryPrice = fallbackEntryPrice
+            )
+            if (digitalAck == null || !digitalAck.accepted) {
+                throw IllegalStateException(
+                    digitalAck?.rejectedReason ?: "ไม่พบ Digital instrument ที่เปิดซื้อขายได้สำหรับ $instrument"
+                )
+            }
+            activeIdCache[instrument] = digitalAck.activeId
+            activeLabelCache[instrument] = digitalAck.activeLabel
+            refreshPracticeBalance()
+            return@runCatching digitalAck
+        }
+
         val spec = SUPPORTED_INSTRUMENTS.firstOrNull { it.symbol == instrument } ?: SUPPORTED_INSTRUMENTS.first()
         val defaultProfit = (spec.payoutRate * 100.0).roundToInt()
+        val allowedOptionTypes = IqOptionProtocolCodec.optionTypeIdsForMode(investmentMode)
+        require(allowedOptionTypes.isNotEmpty()) { "ไม่พบ Option Type ที่รองรับสำหรับ ${investmentMode.labelTh}" }
 
-        var snap = runCatching { ensureInitializationData(force = false) }.getOrNull()
+        // Trading requires a current broker initialization snapshot. Never place orders using guessed static IDs.
+        var snap = runCatching { ensureInitializationData(force = true) }.getOrNull()
+            ?: throw IllegalStateException("ไม่สามารถยืนยันรายการสินทรัพย์และประเภท Option จาก IQ Option ได้ จึงงดส่งคำสั่ง")
         val triedKeys = HashSet<Pair<Int, Int>>()
         var targets = IqOptionProtocolCodec.resolveTradableTargets(
             instrument = instrument,
-            expirySeconds = expirySeconds,
+            expirySeconds = requestedExpirySeconds,
             initSnapshot = snap,
             cachedActiveId = activeIdCache[instrument],
-            fallbackProfitPercent = defaultProfit
+            fallbackProfitPercent = defaultProfit,
+            allowedOptionTypeIds = allowedOptionTypes,
+            allowStaticFallback = false
         )
+        if (targets.isEmpty()) {
+            throw IllegalStateException(
+                "ไม่พบ $instrument ที่เปิดซื้อขายในประเภท ${investmentMode.labelTh} จากข้อมูลตลาดล่าสุด"
+            )
+        }
 
         var lastRejectedAck: IqOptionOrderAck? = null
         var refreshedOnce = false
@@ -1241,7 +1298,7 @@ class IqOptionDirectClient(
             val key = target.activeId to target.optionTypeId
             if (!triedKeys.add(key)) continue
 
-            val effectiveExpirySec = if (target.optionTypeId == 1) max(expirySeconds, 360) else min(expirySeconds, 300)
+            val effectiveExpirySec = if (target.optionTypeId == 1) max(requestedExpirySeconds, 360) else min(requestedExpirySeconds, 300)
             val nowSec = serverNowEpochSec()
             val (expiredSec, optionTypeId) = IqOptionProtocolCodec.computeExpirationTimestamp(nowSec, effectiveExpirySec)
             val body = IqOptionProtocolCodec.buildOpenOptionBody(
@@ -1289,10 +1346,12 @@ class IqOptionDirectClient(
                     snap = freshSnap
                     val freshTargets = IqOptionProtocolCodec.resolveTradableTargets(
                         instrument = instrument,
-                        expirySeconds = expirySeconds,
+                        expirySeconds = requestedExpirySeconds,
                         initSnapshot = freshSnap,
                         cachedActiveId = null,
-                        fallbackProfitPercent = defaultProfit
+                        fallbackProfitPercent = defaultProfit,
+                        allowedOptionTypeIds = allowedOptionTypes,
+                        allowStaticFallback = false
                     )
                     if (freshTargets.isNotEmpty()) {
                         targets = targets + freshTargets
@@ -1301,25 +1360,8 @@ class IqOptionDirectClient(
             }
         }
 
-        // Classic Turbo/Binary unavailable right now -> probe IQ Option Digital Options fallback
-        val digitalAck = runCatching {
-            tryPlaceDigitalOption(
-                balId = balId,
-                instrument = instrument,
-                direction = direction,
-                amount = amount,
-                expirySeconds = expirySeconds,
-                fallbackEntryPrice = fallbackEntryPrice
-            )
-        }.getOrNull()
-
-        if (digitalAck != null && digitalAck.accepted) {
-            activeIdCache[instrument] = digitalAck.activeId
-            activeLabelCache[instrument] = digitalAck.activeLabel
-            refreshPracticeBalance()
-            return@runCatching digitalAck
-        }
-
+        // Do not silently switch product types after a rejected order.
+        // Digital orders are handled only by the explicit DIGITAL branch above.
         val openHints = IqOptionProtocolCodec.summarizeOpenSupportedPairs(snap)
         val hintText = if (openHints.isNotEmpty()) {
             " • คู่ที่เปิดเทรดได้ตอนนี้: ${openHints.take(5).joinToString(", ")}"
@@ -1327,14 +1369,13 @@ class IqOptionDirectClient(
             ""
         }
         val baseReject = lastRejectedAck?.rejectedReason
-            ?: digitalAck?.rejectedReason
             ?: "สินทรัพย์ $instrument ปิดชั่วคราวบน IQ Option"
 
         (lastRejectedAck ?: IqOptionOrderAck(
             brokerOrderId = "",
             entryPrice = fallbackEntryPrice,
             expiresAtSec = serverNowEpochSec() + expirySeconds,
-            optionTypeId = if (expirySeconds <= 300) 3 else 1,
+            optionTypeId = allowedOptionTypes.first(),
             activeId = resolvedActiveId(instrument)
         )).copy(rejectedReason = "$baseReject$hintText")
     }

@@ -10,6 +10,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.ui.AppNavigation
 import com.example.ui.theme.IQTradingTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -265,4 +266,70 @@ class ExampleRobolectricTest {
     }
     composeTestRule.onNodeWithTag("order_feedback_banner").assertExists()
   }
+
+  @Test
+  fun `investment mode routes only to its matching broker product and fails closed without market metadata`() {
+    val codec = com.example.data.remote.IqOptionProtocolCodec
+    assertEquals(listOf(3), codec.optionTypeIdsForMode(com.example.model.TradingInvestmentMode.BLITZ))
+    assertEquals(listOf(1), codec.optionTypeIdsForMode(com.example.model.TradingInvestmentMode.BINARY))
+    assertTrue(codec.optionTypeIdsForMode(com.example.model.TradingInvestmentMode.DIGITAL).isEmpty())
+    assertTrue(codec.optionTypeIdsForMode(com.example.model.TradingInvestmentMode.FUTURE).isEmpty())
+
+    val noMetadataTargets = codec.resolveTradableTargets(
+      instrument = "EUR/USD",
+      expirySeconds = 360,
+      initSnapshot = null,
+      allowedOptionTypeIds = listOf(1),
+      allowStaticFallback = false
+    )
+    assertTrue("Order routing must not use guessed static active IDs", noMetadataTargets.isEmpty())
+
+    val ticker = codec.normalizeTicker("EUR/USD")
+    val snapshot = com.example.data.remote.InitializationSnapshot(
+      fetchedAtMs = System.currentTimeMillis(),
+      candidates = listOf(
+        com.example.data.remote.TradableActiveCandidate(
+          activeId = 1,
+          rawName = "EUR/USD",
+          normalizedTicker = ticker,
+          optionTypeId = 3,
+          isOtc = false,
+          enabled = true,
+          isSuspended = false,
+          scheduleOpen = true,
+          profitPercent = 85
+        ),
+        com.example.data.remote.TradableActiveCandidate(
+          activeId = 1,
+          rawName = "EUR/USD",
+          normalizedTicker = ticker,
+          optionTypeId = 1,
+          isOtc = false,
+          enabled = true,
+          isSuspended = false,
+          scheduleOpen = true,
+          profitPercent = 85
+        )
+      )
+    )
+
+    val binaryTargets = codec.resolveTradableTargets(
+      instrument = "EUR/USD",
+      expirySeconds = 360,
+      initSnapshot = snapshot,
+      allowedOptionTypeIds = codec.optionTypeIdsForMode(com.example.model.TradingInvestmentMode.BINARY),
+      allowStaticFallback = false
+    )
+    assertEquals(listOf(1), binaryTargets.map { it.optionTypeId })
+
+    val turboTargets = codec.resolveTradableTargets(
+      instrument = "EUR/USD",
+      expirySeconds = 60,
+      initSnapshot = snapshot,
+      allowedOptionTypeIds = codec.optionTypeIdsForMode(com.example.model.TradingInvestmentMode.BLITZ),
+      allowStaticFallback = false
+    )
+    assertEquals(listOf(3), turboTargets.map { it.optionTypeId })
+  }
+
 }
