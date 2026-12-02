@@ -1090,7 +1090,7 @@ class TradingViewModel(
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.STRATEGY_VALIDATION) }
             if (directionToUse == TradeDirection.NO_TRADE) {
-                finishPipeline(ExecutionStage.IDLE, "AI แนะนำ NO TRADE — รอจังหวะที่ชัดเจนกว่านี้")
+                finishPipeline(ExecutionStage.NO_TRADE, "AI แนะนำ NO TRADE — ไม่มีการส่งคำสั่ง")
                 return
             }
 
@@ -1223,10 +1223,14 @@ class TradingViewModel(
                 }
                 val ack = orderRes.getOrThrow()
                 if (!ack.accepted) {
-                    finishPipeline(
-                        ExecutionStage.IDLE,
-                        "IQ Option ปฏิเสธคำสั่ง Practice: ${ack.rejectedReason ?: "Rejected"}"
-                    )
+                    val brokerReason = ack.rejectedReason ?: "Rejected"
+                    val tooManyDeals = brokerReason.contains("too many deals per expiration", ignoreCase = true)
+                    val userMessage = if (tooManyDeals) {
+                        "IQ Option จำกัดจำนวนดีลต่อเวลาหมดอายุแล้ว — ระบบไม่ส่งคำสั่งซ้ำ กรุณารอรอบหมดอายุถัดไป"
+                    } else {
+                        "IQ Option ปฏิเสธคำสั่ง Practice: $brokerReason"
+                    }
+                    finishPipeline(ExecutionStage.IDLE, userMessage)
                     return
                 }
 

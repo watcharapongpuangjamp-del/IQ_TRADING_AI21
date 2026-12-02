@@ -95,7 +95,9 @@ class SimulationConnector(BrokerConnector):
     async def get_candles(self, instrument: str, timeframe: str, limit: int = 80) -> List[Dict[str, float]]:
         cache_key = f"{instrument}:{timeframe}"
         if cache_key not in self._candle_cache:
-            self._candle_cache[cache_key] = self._generate_initial_candles(instrument, timeframe, max(limit, 80))
+            # Keep enough synthetic history when a short live-window request
+            # happens before a larger backtest lookback request.
+            self._candle_cache[cache_key] = self._generate_initial_candles(instrument, timeframe, 500)
         else:
             self._append_or_update_tick(cache_key, instrument, timeframe)
         return list(self._candle_cache[cache_key][-limit:])

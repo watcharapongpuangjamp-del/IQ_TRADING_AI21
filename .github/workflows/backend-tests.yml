@@ -2,7 +2,7 @@ name: Backend Tests
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, feature/dev-advanced-config-execution-guards, feature/dev-advanced-config-ci-retest ]
     paths:
       - 'backend/**'
       - '.github/workflows/backend-tests.yml'

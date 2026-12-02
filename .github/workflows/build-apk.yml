@@ -6,6 +6,8 @@ on:
       - main
       - master
       - develop
+      - feature/dev-advanced-config-execution-guards
+      - feature/dev-advanced-config-ci-retest
     tags:
       - "v*"
   pull_request:

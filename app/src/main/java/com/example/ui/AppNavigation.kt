@@ -60,6 +60,7 @@ import com.example.model.RiskPolicy
 import com.example.model.StrategyConfig
 import com.example.security.SecureCredentialVault
 import com.example.ui.notifications.TradingNotificationHelper
+import com.example.ui.screens.DevAdvancedConfigScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.PnLDashboardScreen
 import com.example.ui.screens.SettingsDocsScreen
@@ -77,6 +78,7 @@ private object NavRoutes {
     const val STRATEGY = "strategy"
     const val PNL = "pnl"
     const val SETTINGS_DOCS = "settings_docs"
+    const val DEV = "dev_advanced_config"
 }
 
 private data class NavDestinationItem(
@@ -108,6 +110,13 @@ private val NAV_ITEMS = listOf(
         selectedIcon = Icons.Rounded.Analytics,
         unselectedIcon = Icons.Outlined.Analytics,
         testTag = "nav_pnl"
+    ),
+    NavDestinationItem(
+        route = NavRoutes.DEV,
+        label = "DEV",
+        selectedIcon = Icons.Rounded.Tune,
+        unselectedIcon = Icons.Outlined.Tune,
+        testTag = "nav_dev"
     ),
     NavDestinationItem(
         route = NavRoutes.SETTINGS_DOCS,
@@ -390,6 +399,14 @@ private fun LocalTradingShell(
                                 selectableMlModels = selectableMlModels,
                                 selectedMlModelId = selectedMlModelId,
                                 onSelectMlModel = viewModel::selectActiveMlModel
+                            )
+                        }
+                        composable(NavRoutes.DEV) {
+                            DevAdvancedConfigScreen(
+                                strategy = activeStrategy,
+                                riskPolicy = riskPolicy,
+                                onSaveStrategy = viewModel::saveStrategyConfig,
+                                onSaveRiskPolicy = viewModel::saveRiskPolicyConfig
                             )
                         }
                         composable(NavRoutes.PNL) {
