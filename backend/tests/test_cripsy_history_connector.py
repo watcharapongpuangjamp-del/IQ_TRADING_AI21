@@ -47,14 +47,31 @@ async def test_history_returns_raw_practice_records_and_schema_profile():
     client = FakePracticeClient()
     connector = make_connector(client)
 
-    result = await connector.get_closed_position_history(25, 50, "EURUSD-OTC")
+    result = await connector.get_closed_position_history(25, 50, None)
 
     assert result["account_type"] == "PRACTICE"
     assert result["records"] == client.records
     assert result["schema_verified"] is False
     assert result["expiry_confirmation_available"] is False
     assert result["read_only"] is True
-    assert client.history_calls == [(25, 50, "EURUSD-OTC")]
+    assert client.history_calls == [(25, 50, None)]
+
+
+@pytest.mark.asyncio
+async def test_history_fails_closed_when_instrument_filter_is_requested():
+    client = FakePracticeClient()
+    connector = make_connector(client)
+
+    result = await connector.get_closed_position_history(25, 50, "EURUSD-OTC")
+
+    assert result["history_supported"] is False
+    assert result["history_method_available"] is True
+    assert result["instrument_filter_supported"] is False
+    assert result["requested_instrument"] == "EURUSD-OTC"
+    assert result["reason"] == "INSTRUMENT_FILTER_NOT_SUPPORTED_BY_CRIPSY_0_3_1"
+    assert result["records"] is None
+    assert result["read_only"] is True
+    assert client.history_calls == []
 
 
 @pytest.mark.asyncio
