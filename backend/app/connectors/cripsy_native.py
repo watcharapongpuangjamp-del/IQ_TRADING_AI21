@@ -157,7 +157,24 @@ class CripsyPracticeConnector(BrokerConnector):
             return {"connector": "CRIPSY_NATIVE", "account_type": "PRACTICE",
                     "history_supported": False, "reason": "CLIENT_HISTORY_METHOD_UNAVAILABLE",
                     "records": None, "read_only": True}
-        raw = await asyncio.to_thread(history_method, int(limit), int(offset), instrument)
+        # Cripsy 0.3.1 accepts a symbol argument, but its implementation only
+        # checks whether the fetched page contains a matching symbol. It does
+        # not filter the returned positions. Passing an instrument here would
+        # mislabel mixed-symbol pages and corrupt pagination audits/checkpoints.
+        # Fail closed until upstream filtering is implemented and verified.
+        if instrument is not None:
+            return {
+                "connector": "CRIPSY_NATIVE",
+                "account_type": "PRACTICE",
+                "history_supported": False,
+                "history_method_available": True,
+                "instrument_filter_supported": False,
+                "requested_instrument": instrument,
+                "reason": "INSTRUMENT_FILTER_NOT_SUPPORTED_BY_CRIPSY_0_3_1",
+                "records": None,
+                "read_only": True,
+            }
+        raw = await asyncio.to_thread(history_method, int(limit), int(offset), None)
         if not isinstance(raw, (dict, list)):
             raise ValueError("Cripsy returned an unsupported history payload type.")
         return {"connector": "CRIPSY_NATIVE", "account_type": "PRACTICE",
