@@ -47,7 +47,7 @@ def test_blocked_mapping_review_stops_later_stages():
     assert report["status"] == "BLOCKED"
     assert report["blocked_stage"] == "mapping_review"
     assert report["blocked_reason"] == "MAPPING_REVIEW_FAILED"
-    assert report["stages"][5]["status"] == "BLOCKED"
+    assert report["stages"][5]["status"] == "NOT_REACHED"
     assert report["stages"][6]["status"] == "NOT_REACHED"
     assert report["stages"][-1]["status"] == "DISABLED"
 
