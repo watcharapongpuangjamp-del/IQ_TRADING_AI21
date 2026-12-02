@@ -149,3 +149,33 @@ def test_validation_is_attached_by_broker_id_not_result_position():
     assert by_broker["br-1"]["validation_valid"] is True
     assert by_broker["br-2"]["validation_valid"] is False
     assert by_broker["br-2"]["validation_issues"] == ["EXPIRY_NOT_AFTER_OPEN"]
+
+
+
+def test_duplicate_broker_ids_keep_each_records_own_validation():
+    item = capture()
+    raw = json.loads(item.raw_payload_json)
+    # Same broker identity, but internally inconsistent expiry timestamps.
+    raw.append({
+        "oid": "br-1",
+        "asset": "EURUSD-OTC",
+        "opened": 100000,
+        "expired": 100000,
+    })
+    item.raw_payload_json = json.dumps(raw)
+    item.payload_sha256 = hashlib.sha256(
+        json.dumps(raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+    report = build_capture_reconciliation(
+        capture=item,
+        evidence_snapshot=snapshot(),
+        local_orders=[local_order()],
+    )
+
+    assert report["results"][0]["status"] == "IDENTITY_INSTRUMENT_EXPIRY_MATCHED"
+    assert report["results"][0]["validation_valid"] is True
+    assert report["results"][1]["status"] == "DUPLICATE_BROKER_ID"
+    assert report["results"][1]["validation_valid"] is False
+    assert report["results"][1]["validation_issues"] == ["EXPIRY_NOT_AFTER_OPEN"]
+    assert all(row["learning_eligible"] is False for row in report["results"])
