@@ -633,6 +633,17 @@ object IqOptionProtocolCodec {
         )
     }
 
+    /**
+     * Retry interval for settlement polling: 2s, 4s, 8s, 15s, then capped at 15s.
+     * A bounded interval avoids hammering the broker while allowing delayed settlement publication.
+     */
+    fun settlementRetryDelayMs(attempt: Int): Long = when (attempt.coerceAtLeast(0)) {
+        0 -> 2_000L
+        1 -> 4_000L
+        2 -> 8_000L
+        else -> 15_000L
+    }
+
     fun parseOptionSettlement(
         msg: JSONObject,
         fallbackStake: Double,
