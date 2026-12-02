@@ -326,6 +326,21 @@ def test_order_lifecycle_10_states_audit_events(client: TestClient) -> None:
 
 def test_unknown_timeout_never_resubmits_and_blocks_new_orders_until_reconciled(client: TestClient) -> None:
     connector = client.app.state.connector
+    # Isolate reconciliation behavior from the random simulator's post-loss cooldown.
+    policy_res = client.put(
+        "/api/v1/risk/policy",
+        json={
+            "max_trade_amount": 100.0,
+            "max_daily_loss": 250.0,
+            "max_consecutive_losses": 3,
+            "max_daily_trades": 30,
+            "max_portfolio_exposure": 500.0,
+            "cooldown_minutes": 0,
+            "emergency_stopped": False,
+            "auto_trade_enabled": False,
+        },
+    )
+    assert policy_res.status_code == 200
     connector.queue_simulation_behavior("TIMEOUT", persistent_unknown=True)
 
     payload = {
@@ -398,6 +413,21 @@ def test_unknown_timeout_never_resubmits_and_blocks_new_orders_until_reconciled(
 
 def test_pending_order_auto_reconciles_before_new_trade_without_double_counting(client: TestClient) -> None:
     connector = client.app.state.connector
+    # Isolate reconciliation behavior from the random simulator's post-loss cooldown.
+    policy_res = client.put(
+        "/api/v1/risk/policy",
+        json={
+            "max_trade_amount": 100.0,
+            "max_daily_loss": 250.0,
+            "max_consecutive_losses": 3,
+            "max_daily_trades": 30,
+            "max_portfolio_exposure": 500.0,
+            "cooldown_minutes": 0,
+            "emergency_stopped": False,
+            "auto_trade_enabled": False,
+        },
+    )
+    assert policy_res.status_code == 200
     connector.queue_simulation_behavior("PENDING")
 
     pending_res = client.post(
