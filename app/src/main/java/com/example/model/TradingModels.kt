@@ -416,6 +416,7 @@ data class RiskValidationResult(
 
 enum class ExecutionStage(val stepNumber: Int, val titleTh: String) {
     IDLE(0, "พร้อมวิเคราะห์"),
+    NO_TRADE(0, "AI แนะนำ NO TRADE — ไม่ส่งคำสั่ง"),
     MARKET_DATA(1, "รับข้อมูลตลาด"),
     DATA_VALIDATION(2, "ตรวจสอบความสมบูรณ์ข้อมูล"),
     MARKET_ANALYSIS(3, "วิเคราะห์กราฟเทคนิค"),
