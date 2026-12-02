@@ -29,7 +29,7 @@ class FakePracticeClient:
 
     def history(self, limit, offset, symbol):
         self.history_calls.append((limit, offset, symbol))
-        return self.records
+        return {"positions": self.records, "offset": offset, "total": 123}
 
     def close(self):
         pass
@@ -47,14 +47,44 @@ async def test_history_returns_raw_practice_records_and_schema_profile():
     client = FakePracticeClient()
     connector = make_connector(client)
 
-    result = await connector.get_closed_position_history(25, 50, "EURUSD-OTC")
+    result = await connector.get_closed_position_history(25, 50, None)
 
     assert result["account_type"] == "PRACTICE"
     assert result["records"] == client.records
+    assert result["schema_profile"]["record_count"] == len(client.records)
+    assert result["page_metadata"] == {"broker_offset": 50, "broker_total": 123}
+    assert result["instrument"] is None
     assert result["schema_verified"] is False
     assert result["expiry_confirmation_available"] is False
     assert result["read_only"] is True
-    assert client.history_calls == [(25, 50, "EURUSD-OTC")]
+    assert client.history_calls == [(25, 50, None)]
+
+
+@pytest.mark.asyncio
+async def test_history_fails_closed_when_instrument_filter_is_requested():
+    client = FakePracticeClient()
+    connector = make_connector(client)
+
+    result = await connector.get_closed_position_history(25, 50, "EURUSD-OTC")
+
+    assert result["history_supported"] is False
+    assert result["history_method_available"] is True
+    assert result["instrument_filter_supported"] is False
+    assert result["requested_instrument"] == "EURUSD-OTC"
+    assert result["reason"] == "INSTRUMENT_FILTER_NOT_SUPPORTED_BY_CRIPSY_0_3_1"
+    assert result["records"] is None
+    assert result["read_only"] is True
+    assert client.history_calls == []
+
+
+@pytest.mark.asyncio
+async def test_history_rejects_malformed_position_history_envelope():
+    client = FakePracticeClient()
+    client.history = lambda limit, offset, symbol: {"items": client.records}
+    connector = make_connector(client)
+
+    with pytest.raises(ValueError, match="positions array"):
+        await connector.get_closed_position_history()
 
 
 @pytest.mark.asyncio
