@@ -1139,6 +1139,14 @@ class TradingEnginesUnitTest {
         assertTrue(expBinary - 1_700_000_010L >= 300L)
 
         assertEquals(listOf(1, 76), codec.candidateActiveIds("EUR/USD"))
+
+        // Settlement polling must continue with a bounded backoff instead of stopping after 24 seconds.
+        assertEquals(2_000L, codec.settlementRetryDelayMs(0))
+        assertEquals(4_000L, codec.settlementRetryDelayMs(1))
+        assertEquals(8_000L, codec.settlementRetryDelayMs(2))
+        assertEquals(15_000L, codec.settlementRetryDelayMs(3))
+        assertEquals(15_000L, codec.settlementRetryDelayMs(100))
+        assertEquals(2_000L, codec.settlementRetryDelayMs(-5))
     }
 }
 
