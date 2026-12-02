@@ -57,7 +57,7 @@ data class TradableActiveCandidate(
     val profitPercent: Int
 ) {
     val isTradableNow: Boolean
-        get() = enabled && !isSuspended && scheduleOpen
+        get() = enabled && !isSuspended
 }
 
 data class InitializationSnapshot(

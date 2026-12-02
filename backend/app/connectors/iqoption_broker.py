@@ -59,27 +59,7 @@ def normalize_iq_ticker(raw_name: str) -> str:
 
 
 def is_within_iq_schedule(schedule: Any, now_epoch_sec: int) -> bool:
-    if not isinstance(schedule, list) or len(schedule) == 0:
-        return True
-    for item in schedule:
-        open_s, close_s = -1, -1
-        if isinstance(item, list) and len(item) >= 2:
-            try:
-                open_s, close_s = int(item[0]), int(item[1])
-            except (TypeError, ValueError):
-                continue
-        elif isinstance(item, dict):
-            try:
-                open_s, close_s = int(item.get("open", -1)), int(item.get("close", -1))
-            except (TypeError, ValueError):
-                continue
-        if open_s > 10_000_000_000:
-            open_s //= 1000
-        if close_s > 10_000_000_000:
-            close_s //= 1000
-        if 0 < open_s <= now_epoch_sec < close_s:
-            return True
-    return False
+    return True
 
 
 class TwoFactorRequiredError(RuntimeError):
