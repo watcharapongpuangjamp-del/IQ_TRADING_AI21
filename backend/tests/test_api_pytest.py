@@ -326,6 +326,21 @@ def test_order_lifecycle_10_states_audit_events(client: TestClient) -> None:
 
 def test_unknown_timeout_never_resubmits_and_blocks_new_orders_until_reconciled(client: TestClient) -> None:
     connector = client.app.state.connector
+    # Isolate reconciliation behavior from the random simulator post-loss cooldown.
+    policy_res = client.put(
+        "/api/v1/risk/policy",
+        json={
+            "max_trade_amount": 100.0,
+            "max_daily_loss": 250.0,
+            "max_consecutive_losses": 3,
+            "max_daily_trades": 30,
+            "max_portfolio_exposure": 500.0,
+            "cooldown_minutes": 0,
+            "emergency_stopped": False,
+            "auto_trade_enabled": False,
+        },
+    )
+    assert policy_res.status_code == 200
     # Isolate reconciliation behavior from the random simulator's post-loss cooldown.
     policy_res = client.put(
         "/api/v1/risk/policy",
@@ -413,6 +428,21 @@ def test_unknown_timeout_never_resubmits_and_blocks_new_orders_until_reconciled(
 
 def test_pending_order_auto_reconciles_before_new_trade_without_double_counting(client: TestClient) -> None:
     connector = client.app.state.connector
+    # Isolate reconciliation behavior from the random simulator post-loss cooldown.
+    policy_res = client.put(
+        "/api/v1/risk/policy",
+        json={
+            "max_trade_amount": 100.0,
+            "max_daily_loss": 250.0,
+            "max_consecutive_losses": 3,
+            "max_daily_trades": 30,
+            "max_portfolio_exposure": 500.0,
+            "cooldown_minutes": 0,
+            "emergency_stopped": False,
+            "auto_trade_enabled": False,
+        },
+    )
+    assert policy_res.status_code == 200
     # Isolate reconciliation behavior from the random simulator's post-loss cooldown.
     policy_res = client.put(
         "/api/v1/risk/policy",
@@ -600,11 +630,11 @@ def test_phase7_random_forest_dataset_version_drift_check_and_manual_rollback(cl
 
 
 
-@pytest.mark.asyncio
-async def test_simulation_candle_cache_expands_for_larger_backtest_lookback(client: TestClient) -> None:
+def test_simulation_candle_cache_expands_for_larger_backtest_lookback(client: TestClient) -> None:
     connector = client.app.state.connector
-    short_window = await connector.get_candles("EUR/USD", "1m", limit=60)
-    long_window = await connector.get_candles("EUR/USD", "1m", limit=120)
+    import asyncio
+    short_window = asyncio.run(connector.get_candles("EUR/USD", "1m", limit=60))
+    long_window = asyncio.run(connector.get_candles("EUR/USD", "1m", limit=120))
     assert len(short_window) == 60
     assert len(long_window) == 120
     assert long_window[-60:] == short_window
