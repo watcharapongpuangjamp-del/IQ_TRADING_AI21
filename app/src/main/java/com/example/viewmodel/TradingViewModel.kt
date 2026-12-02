@@ -1684,28 +1684,31 @@ class TradingViewModel(
     }
 
     private suspend fun watchIqOptionSettlement(meta: PendingIqTradeMeta) {
-        val waitMs = (meta.expiresAtSec * 1000L - System.currentTimeMillis()).coerceAtLeast(1500L)
-        var remaining = waitMs
-        while (remaining > 0L && pendingIqTrades.containsKey(meta.localTradeId)) {
-            val step = minOf(remaining, 2500L)
-            delay(step)
-            remaining -= step
-            val early = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
-            if (early != null) {
-                settleIqOptionTrade(meta, early)
-                return
-            }
-        }
+        // Wait until the broker's aligned expiry timestamp, not merely the selected label (1M/5M/15M).
+        val waitMs = (meta.expiresAtSec * 1000L - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (waitMs > 0L) delay(waitMs)
 
-        // Poll up to 24s post-expiry for IQ Option settlement push or query
-        repeat(12) {
-            if (!pendingIqTrades.containsKey(meta.localTradeId)) return
-            delay(2000L)
-            val res = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
-            if (res != null) {
-                settleIqOptionTrade(meta, res)
-                return
+        // Broker settlement publication can be delayed. Keep reconciling with bounded backoff
+        // until a definitive result arrives or this ViewModel is cancelled; never abandon OPEN trades.
+        var attempt = 0
+        while (pendingIqTrades.containsKey(meta.localTradeId) && viewModelScope.isActive) {
+            if (iqOptionClient.isConnected) {
+                val result = iqOptionClient.queryOptionResult(
+                    meta.brokerOrderId,
+                    meta.amount,
+                    meta.entryPrice
+                )
+                result.onSuccess { settlement ->
+                    if (settlement != null) {
+                        settleIqOptionTrade(meta, settlement)
+                    }
+                }.onFailure { error ->
+                    Log.w(TAG, "IQ Option settlement query failed for ${meta.brokerOrderId}: ${error.message}")
+                }
+                if (!pendingIqTrades.containsKey(meta.localTradeId)) return
             }
+            delay(com.example.data.remote.IqOptionProtocolCodec.settlementRetryDelayMs(attempt))
+            attempt = (attempt + 1).coerceAtMost(4)
         }
     }
 
