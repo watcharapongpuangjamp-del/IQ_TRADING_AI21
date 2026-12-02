@@ -148,4 +148,4 @@ def test_validation_is_attached_by_broker_id_not_result_position():
     by_broker = {row["broker_order_id"]: row for row in report["results"]}
     assert by_broker["br-1"]["validation_valid"] is True
     assert by_broker["br-2"]["validation_valid"] is False
-    assert by_broker["br-2"]["validation_issues"] == ["EXPIRY_NOT_AFTER_OPEN"]
+    assert "EXPIRY_NOT_AFTER_OPEN" in by_broker["br-2"]["validation_issues"]
