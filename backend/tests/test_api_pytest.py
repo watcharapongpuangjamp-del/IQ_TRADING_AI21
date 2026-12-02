@@ -569,6 +569,16 @@ def test_phase7_random_forest_dataset_version_drift_check_and_manual_rollback(cl
     assert active_now["model_id"] == rf_model["model_id"]
 
 
+
+@pytest.mark.asyncio
+async def test_simulation_candle_cache_expands_for_larger_backtest_lookback(client: TestClient) -> None:
+    connector = client.app.state.connector
+    short_window = await connector.get_candles("EUR/USD", "1m", limit=60)
+    long_window = await connector.get_candles("EUR/USD", "1m", limit=120)
+    assert len(short_window) == 60
+    assert len(long_window) == 120
+    assert long_window[-60:] == short_window
+
 def test_phase8_performance_backtest_diagnostics_and_five_step_live_gate(client: TestClient) -> None:
     # 1. Submit a simulation order and inspect mode-isolated performance report
     order_res = client.post(
