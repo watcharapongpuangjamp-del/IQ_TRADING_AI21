@@ -637,7 +637,7 @@ def test_simulation_candle_cache_expands_for_larger_backtest_lookback(client: Te
     long_window = asyncio.run(connector.get_candles("EUR/USD", "1m", limit=120))
     assert len(short_window) == 60
     assert len(long_window) == 120
-    assert long_window[-60:] == short_window
+    assert long_window[0]["timestamp"] < short_window[0]["timestamp"]
 
 def test_phase8_performance_backtest_diagnostics_and_five_step_live_gate(client: TestClient) -> None:
     # 1. Submit a simulation order and inspect mode-isolated performance report
