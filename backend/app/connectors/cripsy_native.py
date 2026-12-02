@@ -175,12 +175,29 @@ class CripsyPracticeConnector(BrokerConnector):
                 "read_only": True,
             }
         raw = await asyncio.to_thread(history_method, int(limit), int(offset), None)
-        if not isinstance(raw, (dict, list)):
+        page_metadata: Dict[str, Any] = {}
+        if isinstance(raw, dict):
+            # Cripsy 0.3.1 returns PositionHistory as
+            # {"positions": [...], "offset": n, "total": n|None}.
+            # Persist/profile the actual position rows, not the envelope as a
+            # single fake record, while retaining the broker pagination facts.
+            positions = raw.get("positions")
+            if not isinstance(positions, list):
+                raise ValueError("Cripsy returned a history object without a positions array.")
+            records = positions
+            page_metadata = {
+                "broker_offset": raw.get("offset"),
+                "broker_total": raw.get("total"),
+            }
+        elif isinstance(raw, list):
+            # Retain compatibility with bindings/fakes that expose bare rows.
+            records = raw
+        else:
             raise ValueError("Cripsy returned an unsupported history payload type.")
         return {"connector": "CRIPSY_NATIVE", "account_type": "PRACTICE",
                 "history_supported": True, "limit": int(limit), "offset": int(offset),
-                "instrument": instrument, "records": raw,
-                "schema_profile": profile_history_payload(raw),
+                "instrument": None, "records": records, "page_metadata": page_metadata,
+                "schema_profile": profile_history_payload(records),
                 "schema_verified": False, "expiry_confirmation_available": False,
                 "read_only": True}
 
