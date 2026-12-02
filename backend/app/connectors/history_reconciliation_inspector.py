@@ -81,11 +81,12 @@ def build_capture_reconciliation(
     except (TypeError, ValueError, json.JSONDecodeError):
         return {**base, "status": "BLOCKED_CAPTURE_INVALID", "issues": ["CAPTURE_PAYLOAD_INVALID"], "results": []}
 
-    validation_by_broker_id = {
-        (item.broker_order_id or "").strip(): validate_history_record(item)
-        for item in normalized
-        if item.broker_order_id and item.broker_order_id.strip()
-    }
+    # Reconciliation emits exactly one leading result per broker record, in
+    # source order, followed by LOCAL_ORDER_NOT_IN_HISTORY rows. Attach each
+    # validation result by record position rather than broker ID: duplicate
+    # broker IDs are intentionally retained as separate, flagged audit rows,
+    # and a dict keyed by ID would silently overwrite one record's validation.
+    validation_results = [validate_history_record(item) for item in normalized]
     local_refs = [
         LocalOrderReference(
             order_id=order.order_id,
@@ -99,8 +100,12 @@ def build_capture_reconciliation(
     ]
     results = reconcile_history(local_refs, normalized)
     rows = []
-    for result in results:
-        validation_result = validation_by_broker_id.get((result.broker_order_id or "").strip())
+    for result_index, result in enumerate(results):
+        validation_result = (
+            validation_results[result_index]
+            if result_index < len(validation_results)
+            else None
+        )
         rows.append({
             **asdict(result),
             "validation_valid": validation_result.valid if validation_result else None,
