@@ -47,8 +47,7 @@ data class LocalTradeCacheEntity(
     val confidenceScore: Int,
     val calibratedProbability: Double,
     val explanation: String,
-    val createdAtMillis: Long,
-    val syncedToCloud: Boolean = true
+    val createdAtMillis: Long
 )
 
 @Entity(tableName = "local_user_profiles")
@@ -208,16 +207,79 @@ interface TradingDao {
         LocalUserProfileEntity::class,
         LocalStrategyConfigEntity::class,
         LocalRiskPolicyEntity::class,
-        LocalDailySummaryEntity::class
+        LocalDailySummaryEntity::class,
+        LocalOrderIntentEntity::class,
+        LocalOrderLifecycleEventEntity::class,
+        LocalSettlementEvidenceEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class TradingDatabase : RoomDatabase() {
     abstract fun tradingDao(): TradingDao
+    abstract fun localOrderLedgerDao(): LocalOrderLedgerDao
 
     companion object {
         const val DATABASE_NAME = "iq_trading_local_cache.db"
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS local_order_intents (
+                        localOrderId TEXT NOT NULL PRIMARY KEY,
+                        idempotencyKey TEXT NOT NULL,
+                        accountMode TEXT NOT NULL,
+                        instrument TEXT NOT NULL,
+                        timeframe TEXT NOT NULL,
+                        direction TEXT NOT NULL,
+                        amountMinor INTEGER NOT NULL,
+                        currencyCode TEXT NOT NULL,
+                        expirySeconds INTEGER NOT NULL,
+                        strategyId TEXT NOT NULL,
+                        requestFingerprint TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        brokerOrderId TEXT,
+                        createdAtMillis INTEGER NOT NULL,
+                        updatedAtMillis INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_local_order_intents_idempotencyKey ON local_order_intents(idempotencyKey)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_order_intents_status_createdAtMillis ON local_order_intents(status, createdAtMillis)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_order_intents_accountMode_createdAtMillis ON local_order_intents(accountMode, createdAtMillis)")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS local_order_lifecycle_events (
+                        eventId TEXT NOT NULL PRIMARY KEY,
+                        localOrderId TEXT NOT NULL,
+                        eventType TEXT NOT NULL,
+                        fromState TEXT,
+                        toState TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        evidenceLevel TEXT NOT NULL,
+                        detail TEXT NOT NULL,
+                        occurredAtMillis INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_order_lifecycle_events_localOrderId_occurredAtMillis ON local_order_lifecycle_events(localOrderId, occurredAtMillis)")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS local_settlement_evidence (
+                        evidenceId TEXT NOT NULL PRIMARY KEY,
+                        localOrderId TEXT NOT NULL,
+                        brokerOrderId TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        stakeMinor INTEGER NOT NULL,
+                        payoutMinor INTEGER NOT NULL,
+                        netPnlMinor INTEGER NOT NULL,
+                        currencyCode TEXT NOT NULL,
+                        evidenceLevel TEXT NOT NULL,
+                        brokerSettledAtMillis INTEGER NOT NULL,
+                        evidenceHash TEXT NOT NULL,
+                        recordedAtMillis INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_local_settlement_evidence_localOrderId ON local_settlement_evidence(localOrderId)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_local_settlement_evidence_brokerOrderId ON local_settlement_evidence(brokerOrderId)")
+            }
+        }
 
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -356,7 +418,7 @@ abstract class TradingDatabase : RoomDatabase() {
                     TradingDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

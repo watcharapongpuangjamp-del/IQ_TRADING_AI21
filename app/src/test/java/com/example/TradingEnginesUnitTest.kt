@@ -1083,6 +1083,23 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
     override suspend fun upsertDailySummary(summary: com.example.data.local.LocalDailySummaryEntity) {
         summaries[summary.summaryId] = summary
     }
+
+    @Test
+    fun executionRoutingPolicy_allowsOnlyLocalSimulation_untilPracticeSessionVerified() {
+        val policy = com.example.engine.ExecutionRoutingPolicy
+
+        assertTrue(policy.canExecuteLocalSimulation(ExecutionMode.SIMULATION))
+        assertFalse(policy.canExecuteLocalSimulation(ExecutionMode.DEMO))
+        assertFalse(policy.canExecuteLocalSimulation(ExecutionMode.LIVE))
+
+        assertFalse(policy.canExecutePractice(ExecutionMode.DEMO, false, "PRACTICE"))
+        assertFalse(policy.canExecutePractice(ExecutionMode.DEMO, true, "REAL"))
+        assertFalse(policy.canExecutePractice(ExecutionMode.SIMULATION, true, "PRACTICE"))
+        assertTrue(policy.canExecutePractice(ExecutionMode.DEMO, true, "PRACTICE"))
+
+        assertFalse(policy.canExecuteReal(ExecutionMode.LIVE, true))
+        assertFalse(policy.canExecuteReal(ExecutionMode.SIMULATION, true))
+    }
 }
 
 

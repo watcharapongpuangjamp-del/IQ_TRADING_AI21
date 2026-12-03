@@ -108,6 +108,7 @@ fun SettingsDocsScreen(
     practiceConnectionState: String = "DISCONNECTED",
     practiceSessionVerified: Boolean = false,
     practiceBalance: Double? = null,
+    practiceCurrencyCode: String? = null,
     onConnectPractice: (email: String, password: String, remember: Boolean) -> Unit = { _, _, _ -> },
     onDisconnectPractice: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -210,7 +211,7 @@ fun SettingsDocsScreen(
                 ) {
                     Text("IQ Option Account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "เชื่อมต่อบัญชี PRACTICE ผ่าน Python FastAPI Broker Connector • ไม่รองรับ REAL",
+                        "Native IQ Option PRACTICE Connector ยังไม่พร้อม • ไม่รองรับ REAL",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -219,7 +220,7 @@ fun SettingsDocsScreen(
                         color = if (practiceSessionVerified) tradingColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (practiceSessionVerified && practiceBalance != null) {
-                        Text("ยอดเงิน Practice จาก Broker: ${String.format(Locale.US, "%.2f", practiceBalance)}")
+                        Text("ยอดเงิน Practice จาก Broker: ${String.format(Locale.US, "%.2f", practiceBalance)} ${practiceCurrencyCode.orEmpty()}")
                     }
                     OutlinedTextField(
                         value = iqOptionEmail,
@@ -260,7 +261,7 @@ fun SettingsDocsScreen(
                         ) { Text("Disconnect") }
                     }
                     Text(
-                        "คำสั่งซื้อขายจะเปิดใช้ได้เฉพาะเมื่อ Backend ยืนยันบัญชี PRACTICE และ Session แล้วเท่านั้น",
+                        "หมายเหตุ: Native Connector ระยะนี้ใช้ตรวจสอบ Session, ประเภทบัญชี PRACTICE และยอดเงินเท่านั้น ยังไม่เปิด Candle Streaming หรือส่งคำสั่งซื้อขาย การทดสอบ Model ด้วยข้อมูล Broker จะเปิดหลังผ่านการตรวจสอบ Market Data",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -286,7 +287,7 @@ fun SettingsDocsScreen(
                     ) {
                         Icon(Icons.Rounded.Router, contentDescription = null, tint = tradingColors.cyan)
                         Text(
-                            text = "Hybrid FastAPI Backend & Execution Mode",
+                            text = "Model Test / Local Simulation (Backend Integration)",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
