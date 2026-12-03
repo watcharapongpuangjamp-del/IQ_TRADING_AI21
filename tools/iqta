@@ -22,7 +22,6 @@ if [[ ${#COMMAND} -gt 240 ]]; then
 fi
 
 # Start log capture before dispatch so the response is visible in this terminal.
-adb logcat -c >/dev/null 2>&1 || true
 adb logcat -s IQTA_TERMINAL:I '*:S' &
 LOGCAT_PID=$!
 trap 'kill "$LOGCAT_PID" >/dev/null 2>&1 || true' EXIT
