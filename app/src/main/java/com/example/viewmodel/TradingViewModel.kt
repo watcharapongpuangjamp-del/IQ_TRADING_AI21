@@ -796,6 +796,17 @@ class TradingViewModel(
 
     private suspend fun runTradePipeline(forcedDirection: TradeDirection?, isAuto: Boolean) {
         if (_terminalState.value.isOrderInFlight) return
+        if (_terminalState.value.accountMode == "PRACTICE") {
+            finishPipeline(
+                ExecutionStage.IDLE,
+                "BLOCKED: บัญชี PRACTICE เชื่อมต่อได้เฉพาะอ่านข้อมูล — Native connector ยังไม่รองรับ Order Execution"
+            )
+            return
+        }
+        if (_terminalState.value.accountMode == "REAL" || !_terminalState.value.realAccountLocked) {
+            finishPipeline(ExecutionStage.IDLE, "BLOCKED: REAL trading ถูกล็อก")
+            return
+        }
         _terminalState.update { it.copy(isOrderInFlight = true, executionStage = ExecutionStage.MARKET_DATA) }
         val settings = integrationSettings.value
 
@@ -1392,7 +1403,12 @@ class TradingViewModel(
 
     fun toggleAutoTrade(enabled: Boolean) {
         viewModelScope.launch {
-            if (enabled && currentExecutionMode() != ExecutionMode.SIMULATION) {
+            if (enabled && (
+                    currentExecutionMode() != ExecutionMode.SIMULATION ||
+                        _terminalState.value.accountMode == "PRACTICE" ||
+                        _terminalState.value.accountMode == "REAL"
+                    )
+            ) {
                 _snackbarMessage.value =
                     "ไม่สามารถเปิด Auto Trading ได้: ขณะนี้เปิดใช้งานได้เฉพาะ SIMULATION เพราะ Native IQ Option PRACTICE connector ยังเป็น READ ONLY"
                 return@launch
