@@ -193,7 +193,7 @@ interface TradingDao {
         exitPrice: Double,
         status: String,
         pnl: Double
-    )
+    ): Int
 
     // --- Daily P&L Summaries ---
     @Query("SELECT * FROM local_daily_summaries WHERE userId = :userId ORDER BY dateKey DESC LIMIT 60")
