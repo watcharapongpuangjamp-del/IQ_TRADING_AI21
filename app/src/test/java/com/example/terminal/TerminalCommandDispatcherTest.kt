@@ -67,6 +67,26 @@ class TerminalCommandDispatcherTest {
     }
 
     @Test
+    fun tradeRejectsMarketThatHasNotBeenActivated() {
+        val trades = mutableListOf<TradeDirection?>()
+        val selected = mutableListOf<String>()
+        val response = TerminalCommandDispatcher.execute(
+            raw = "trade buy BTC/USD",
+            state = TerminalUiState(accountMode = "SIMULATION", selectedInstrument = "EUR/USD"),
+            onSelectInstrument = { selected.add(it) },
+            onSelectTimeframe = { },
+            onManualTrade = { trades.add(it) },
+            onEmergencyStop = { },
+            onReconcileOrders = { },
+            onToggleAutoTrade = { },
+            emergencyStopped = false
+        )
+        assertTrue(response.contains("market select BTC/USD"))
+        assertTrue(selected.isEmpty())
+        assertTrue(trades.isEmpty())
+    }
+
+    @Test
     fun unverifiedPracticeSessionBlocksTrade() {
         val trades = mutableListOf<TradeDirection?>()
         val state = TerminalUiState(accountMode = "PRACTICE", sessionVerified = false)
