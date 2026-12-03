@@ -864,7 +864,7 @@ class TradingViewModel(
             if (mode != ExecutionMode.SIMULATION) {
                 finishPipeline(
                     ExecutionStage.IDLE,
-                    "ระงับการส่งคำสั่ง: PRACTICE ยังไม่มี Native Broker Session ที่ยืนยันแล้ว และ REAL ถูกล็อก"
+                    "ระงับการส่งคำสั่ง: Native IQ Option PRACTICE connector ปัจจุบันเป็น READ ONLY — ยืนยัน Session และอ่านยอดเงินได้ แต่ยังไม่มีการส่ง/ติดตาม Order; REAL ถูกล็อก"
                 )
                 return
             }
@@ -1392,6 +1392,11 @@ class TradingViewModel(
 
     fun toggleAutoTrade(enabled: Boolean) {
         viewModelScope.launch {
+            if (enabled && currentExecutionMode() != ExecutionMode.SIMULATION) {
+                _snackbarMessage.value =
+                    "ไม่สามารถเปิด Auto Trading ได้: ขณะนี้เปิดใช้งานได้เฉพาะ SIMULATION เพราะ Native IQ Option PRACTICE connector ยังเป็น READ ONLY"
+                return@launch
+            }
             val policy = currentRiskPolicy()
             if (enabled && policy.emergencyStopped) {
                 _snackbarMessage.value = "กรุณาปลดล็อก Emergency Stop ก่อนเปิด Auto-Trade"
