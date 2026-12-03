@@ -948,15 +948,21 @@ class TradingEnginesUnitTest {
                 mode = "SIMULATION",
                 amount = 25.0,
                 entryPrice = 1.0845,
-                status = "OPEN"
+                status = "OPEN",
+                brokerOrderId = "broker_restart_1",
+                expiresAtSec = 1_700_000_660L
             )
         ).getOrThrow()
 
         val repoAfterRestart = com.example.data.repository.LocalTradingRepository(dao)
         assertEquals("OPEN", dao.trades[tradeId]?.status)
+        val recovered = repoAfterRestart.getPendingIqOptionTrades("local_trader")
+        assertEquals(listOf("broker_restart_1"), recovered.mapNotNull { it.brokerOrderId })
+        assertEquals(1_700_000_660L, recovered.single().expiresAtSec)
         assertTrue(repoAfterRestart.settleTrade(tradeId, 1.0854, com.example.model.TradeStatus.WON, 21.25).isSuccess)
         assertEquals("WON", dao.trades[tradeId]?.status)
         assertEquals(21.25, dao.trades[tradeId]?.pnl ?: 0.0, 1e-6)
+        assertTrue(repoAfterRestart.getPendingIqOptionTrades("local_trader").isEmpty())
     }
 
     @Test
