@@ -18,7 +18,8 @@ object TerminalCommandDispatcher {
         onManualTrade: (TradeDirection?) -> Unit,
         onEmergencyStop: () -> Unit,
         onReconcileOrders: () -> Unit,
-        onToggleAutoTrade: (Boolean) -> Unit
+        onToggleAutoTrade: (Boolean) -> Unit,
+        emergencyStopped: Boolean
     ): String {
         val args = raw.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (args.isEmpty()) return "กรุณาระบุคำสั่ง พิมพ์ help เพื่อดูคำสั่งที่รองรับ"
@@ -82,7 +83,7 @@ object TerminalCommandDispatcher {
                 "ส่งคำสั่ง ${direction.name} เข้าสู่เส้นทาง Order Coordinator แล้ว ตรวจสอบ Order Lifecycle เพื่อยืนยันผล"
             }
             "risk" -> when (args.getOrNull(1)?.lowercase()) {
-                "status" -> "EMERGENCY_STOP=${state.isOrderInFlight.not()} | ACCOUNT=${state.accountMode} | REAL=LOCKED"
+                "status" -> "EMERGENCY_STOP=$emergencyStopped | ACCOUNT=${state.accountMode} | REAL=LOCKED"
                 "stop" -> {
                     onEmergencyStop()
                     "ส่งคำสั่ง Emergency Stop แล้ว"
