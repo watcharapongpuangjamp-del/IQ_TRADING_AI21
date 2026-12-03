@@ -67,6 +67,9 @@ object TerminalCommandDispatcher {
                 if (state.accountMode == "PRACTICE" && !state.sessionVerified) {
                     return "BLOCKED: Practice session ยังไม่ผ่านการยืนยัน"
                 }
+                if (state.accountMode == "PRACTICE") {
+                    return "BLOCKED: Native IQ Option connector เป็น READ ONLY ในรุ่นนี้ — ยืนยัน Session/อ่าน Balance ได้ แต่ยังส่งคำสั่งซื้อขายไม่ได้"
+                }
                 if (state.accountMode !in setOf("PRACTICE", "SIMULATION") || !state.realAccountLocked) {
                     return "BLOCKED: REAL trading ถูกล็อกใน Terminal"
                 }
@@ -102,6 +105,7 @@ object TerminalCommandDispatcher {
                 "on" -> {
                     if (state.accountMode !in setOf("PRACTICE", "SIMULATION") || !state.realAccountLocked) return "BLOCKED: REAL trading ถูกล็อก"
                     if (state.accountMode == "PRACTICE" && !state.sessionVerified) return "BLOCKED: Practice session ยังไม่ผ่านการยืนยัน"
+                    if (state.accountMode == "PRACTICE") return "BLOCKED: Auto Trading PRACTICE ยังเปิดไม่ได้ เพราะ Native Broker connector เป็น READ ONLY"
                     onToggleAutoTrade(true)
                     "เปิด Auto Trading request แล้ว (ต้องผ่าน Risk Engine)"
                 }
@@ -122,14 +126,14 @@ status | system status       สถานะระบบและบัญชี
 market list                  รายการสินทรัพย์ที่รองรับ
 market select EUR/USD        เลือกสินทรัพย์
 timeframe M1|M5|M15          เปลี่ยน Timeframe
-trade buy [EUR/USD]          ส่งคำสั่ง CALL ผ่าน Order Coordinator
-trade sell [EUR/USD]         ส่งคำสั่ง PUT ผ่าน Order Coordinator
+trade buy [EUR/USD]          ส่งคำสั่ง CALL (SIMULATION เท่านั้น)
+trade sell [EUR/USD]         ส่งคำสั่ง PUT (SIMULATION เท่านั้น)
 auto on | auto off           เปิด/ปิด Auto Trading
 risk status | risk stop      ตรวจสอบ / Emergency Stop
 orders list                  จำนวน Orders ที่ยังไม่คลี่คลาย
 orders reconcile             ตรวจสอบสถานะ Orders
 clear                        ล้างหน้าจอ Terminal
 
-ข้อจำกัด: ไม่รองรับคำสั่ง shell ทั่วไป, script, exec หรือคำสั่ง REAL account
+ข้อจำกัด: PRACTICE connector เป็น READ ONLY; ไม่รองรับ shell/script/exec และ REAL account
 """
 }
