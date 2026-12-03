@@ -819,7 +819,7 @@ class TradingViewModel(
                 return
             }
 
-            val strategy = activeStrategy()
+            val strategy = activeStrategy().copy(instrument = _terminalState.value.selectedInstrument)
             _terminalState.update { it.copy(executionStage = ExecutionStage.MARKET_ANALYSIS) }
             val snapshot = TechnicalAnalysisEngine.analyze(candles, strategy)
 
