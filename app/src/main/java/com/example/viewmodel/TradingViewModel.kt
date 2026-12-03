@@ -1749,9 +1749,21 @@ class TradingViewModel(
     }
 
     private suspend fun settleIqOptionTrade(meta: PendingIqTradeMeta, settlement: IqOptionSettlement) {
-        if (pendingIqTrades.remove(meta.localTradeId) == null) return
+        if (!pendingIqTrades.containsKey(meta.localTradeId)) return
         val finalStatus = if (settlement.won) TradeStatus.WON else TradeStatus.LOST
-        localRepository.settleTrade(meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl)
+        val persistedRows = localRepository.settleTrade(
+            meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl
+        ).getOrElse { error ->
+            Log.e(TAG, "Could not persist IQ Option settlement for ${meta.brokerOrderId}", error)
+            return
+        }
+        if (persistedRows != 1) {
+            // Another reconciliation path already settled this row, or the local row is missing.
+            pendingIqTrades.remove(meta.localTradeId)
+            _terminalState.update { it.copy(unresolvedOrdersCount = pendingIqTrades.size) }
+            return
+        }
+        pendingIqTrades.remove(meta.localTradeId)
 
         val refreshedBal = iqOptionClient.refreshPracticeBalance().getOrNull()?.amount
             ?: (currentBalance() + settlement.pnl).coerceAtLeast(0.0)
