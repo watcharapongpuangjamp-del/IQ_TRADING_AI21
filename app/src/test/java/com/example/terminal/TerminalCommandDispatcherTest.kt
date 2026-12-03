@@ -19,12 +19,12 @@ class TerminalCommandDispatcherTest {
     ): String = TerminalCommandDispatcher.execute(
         raw = command,
         state = state,
-        onSelectInstrument = selected::add,
-        onSelectTimeframe = timeframes::add,
-        onManualTrade = trades::add,
+        onSelectInstrument = { selected.add(it) },
+        onSelectTimeframe = { timeframes.add(it) },
+        onManualTrade = { trades.add(it) },
         onEmergencyStop = { stops.add(true) },
         onReconcileOrders = { },
-        onToggleAutoTrade = autos::add,
+        onToggleAutoTrade = { autos.add(it) },
         emergencyStopped = false
     )
 
