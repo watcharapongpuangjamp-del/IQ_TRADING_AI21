@@ -959,7 +959,8 @@ class TradingEnginesUnitTest {
         val recovered = repoAfterRestart.getPendingIqOptionTrades("local_trader")
         assertEquals(listOf("broker_restart_1"), recovered.mapNotNull { it.brokerOrderId })
         assertEquals(1_700_000_660L, recovered.single().expiresAtSec)
-        assertTrue(repoAfterRestart.settleTrade(tradeId, 1.0854, com.example.model.TradeStatus.WON, 21.25).isSuccess)
+        assertEquals(1, repoAfterRestart.settleTrade(tradeId, 1.0854, com.example.model.TradeStatus.WON, 21.25).getOrThrow())
+        assertEquals(0, repoAfterRestart.settleTrade(tradeId, 1.0854, com.example.model.TradeStatus.WON, 21.25).getOrThrow())
         assertEquals("WON", dao.trades[tradeId]?.status)
         assertEquals(21.25, dao.trades[tradeId]?.pnl ?: 0.0, 1e-6)
         assertTrue(repoAfterRestart.getPendingIqOptionTrades("local_trader").isEmpty())
@@ -1215,9 +1216,11 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
         trades[trade.tradeId] = trade
     }
 
-    override suspend fun updateTradeSettlement(tradeId: String, exitPrice: Double, status: String, pnl: Double) {
-        val current = trades[tradeId] ?: return
+    override suspend fun updateTradeSettlement(tradeId: String, exitPrice: Double, status: String, pnl: Double): Int {
+        val current = trades[tradeId] ?: return 0
+        if (current.status != "OPEN") return 0
         trades[tradeId] = current.copy(exitPrice = exitPrice, status = status, pnl = pnl)
+        return 1
     }
 
     override fun observeDailySummaries(userId: String) =
