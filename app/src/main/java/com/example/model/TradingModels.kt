@@ -170,7 +170,9 @@ data class TradeRecord(
     val calibratedProbability: Double = 0.62,
     val explanation: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    val brokerOrderId: String? = null,
+    val expiresAtSec: Long? = null
 )
 
 data class DailyPnLSummary(
