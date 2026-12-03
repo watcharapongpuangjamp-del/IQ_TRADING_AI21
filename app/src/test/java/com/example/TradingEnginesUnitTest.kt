@@ -1199,6 +1199,12 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
     override fun observeTradeCount(userId: String) =
         kotlinx.coroutines.flow.flowOf(trades.values.count { it.userId == userId })
 
+    override suspend fun getPendingIqOptionTrades(userId: String) =
+        trades.values.filter {
+            it.userId == userId && it.mode == "SIMULATION" && it.status == "OPEN" &&
+                it.brokerOrderId != null && it.expiresAtSec != null
+        }
+
     override suspend fun upsertTrade(trade: com.example.data.local.LocalTradeCacheEntity) {
         trades[trade.tradeId] = trade
     }
