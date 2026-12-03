@@ -67,7 +67,7 @@ object TerminalCommandDispatcher {
                 if (state.accountMode == "PRACTICE" && !state.sessionVerified) {
                     return "BLOCKED: Practice session ยังไม่ผ่านการยืนยัน"
                 }
-                if (state.accountMode == "REAL" || !state.realAccountLocked) {
+                if (state.accountMode !in setOf("PRACTICE", "SIMULATION") || !state.realAccountLocked) {
                     return "BLOCKED: REAL trading ถูกล็อกใน Terminal"
                 }
                 if (state.isOrderInFlight) return "BLOCKED: มีคำสั่งซื้อขายกำลังดำเนินการ"
@@ -100,7 +100,8 @@ object TerminalCommandDispatcher {
             }
             "auto" -> when (args.getOrNull(1)?.lowercase()) {
                 "on" -> {
-                    if (state.accountMode == "REAL" || !state.realAccountLocked) return "BLOCKED: REAL trading ถูกล็อก"
+                    if (state.accountMode !in setOf("PRACTICE", "SIMULATION") || !state.realAccountLocked) return "BLOCKED: REAL trading ถูกล็อก"
+                    if (state.accountMode == "PRACTICE" && !state.sessionVerified) return "BLOCKED: Practice session ยังไม่ผ่านการยืนยัน"
                     onToggleAutoTrade(true)
                     "เปิด Auto Trading request แล้ว (ต้องผ่าน Risk Engine)"
                 }
