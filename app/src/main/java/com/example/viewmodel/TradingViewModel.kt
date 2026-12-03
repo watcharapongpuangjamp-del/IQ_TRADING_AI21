@@ -1185,6 +1185,7 @@ class TradingViewModel(
                                     isRealBrokerSession = true
                                 )
                             }
+                            restorePendingIqTrades()
                         }
                         is IqOptionAuthOutcome.RequiresTwoFactor -> {
                             _livePracticeSession.update { s ->
