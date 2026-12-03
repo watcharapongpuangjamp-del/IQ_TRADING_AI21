@@ -48,7 +48,9 @@ data class LocalTradeCacheEntity(
     val calibratedProbability: Double,
     val explanation: String,
     val createdAtMillis: Long,
-    val syncedToCloud: Boolean = true
+    val syncedToCloud: Boolean = true,
+    val brokerOrderId: String? = null,
+    val expiresAtSec: Long? = null
 )
 
 @Entity(tableName = "local_user_profiles")
@@ -176,19 +178,22 @@ interface TradingDao {
     @Query("SELECT COUNT(*) FROM local_trade_logs WHERE userId = :userId")
     fun observeTradeCount(userId: String): Flow<Int>
 
+    @Query("SELECT * FROM local_trade_logs WHERE userId = :userId AND mode = 'SIMULATION' AND status = 'OPEN' AND brokerOrderId IS NOT NULL AND expiresAtSec IS NOT NULL ORDER BY createdAtMillis ASC")
+    suspend fun getPendingIqOptionTrades(userId: String): List<LocalTradeCacheEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTrade(trade: LocalTradeCacheEntity)
 
     @Query(
         "UPDATE local_trade_logs SET exitPrice = :exitPrice, status = :status, pnl = :pnl " +
-            "WHERE tradeId = :tradeId"
+            "WHERE tradeId = :tradeId AND status = 'OPEN'"
     )
     suspend fun updateTradeSettlement(
         tradeId: String,
         exitPrice: Double,
         status: String,
         pnl: Double
-    )
+    ): Int
 
     // --- Daily P&L Summaries ---
     @Query("SELECT * FROM local_daily_summaries WHERE userId = :userId ORDER BY dateKey DESC LIMIT 60")
@@ -210,7 +215,7 @@ interface TradingDao {
         LocalRiskPolicyEntity::class,
         LocalDailySummaryEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class TradingDatabase : RoomDatabase() {
@@ -346,6 +351,13 @@ abstract class TradingDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `local_trade_logs` ADD COLUMN `brokerOrderId` TEXT")
+                db.execSQL("ALTER TABLE `local_trade_logs` ADD COLUMN `expiresAtSec` INTEGER")
+            }
+        }
+
         @Volatile
         private var INSTANCE: TradingDatabase? = null
 
@@ -356,7 +368,7 @@ abstract class TradingDatabase : RoomDatabase() {
                     TradingDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

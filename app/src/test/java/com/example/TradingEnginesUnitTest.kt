@@ -948,15 +948,22 @@ class TradingEnginesUnitTest {
                 mode = "SIMULATION",
                 amount = 25.0,
                 entryPrice = 1.0845,
-                status = "OPEN"
+                status = "OPEN",
+                brokerOrderId = "broker_restart_1",
+                expiresAtSec = 1_700_000_660L
             )
         ).getOrThrow()
 
         val repoAfterRestart = com.example.data.repository.LocalTradingRepository(dao)
         assertEquals("OPEN", dao.trades[tradeId]?.status)
-        assertTrue(repoAfterRestart.settleTrade(tradeId, 1.0854, com.example.model.TradeStatus.WON, 21.25).isSuccess)
+        val recovered = repoAfterRestart.getPendingIqOptionTrades("local_trader")
+        assertEquals(listOf("broker_restart_1"), recovered.mapNotNull { it.brokerOrderId })
+        assertEquals(1_700_000_660L, recovered.single().expiresAtSec)
+        assertEquals(1, repoAfterRestart.settleTrade(tradeId, 1.0854, com.example.model.TradeStatus.WON, 21.25).getOrThrow())
+        assertEquals(0, repoAfterRestart.settleTrade(tradeId, 1.0854, com.example.model.TradeStatus.WON, 21.25).getOrThrow())
         assertEquals("WON", dao.trades[tradeId]?.status)
         assertEquals(21.25, dao.trades[tradeId]?.pnl ?: 0.0, 1e-6)
+        assertTrue(repoAfterRestart.getPendingIqOptionTrades("local_trader").isEmpty())
     }
 
     @Test
@@ -1139,6 +1146,14 @@ class TradingEnginesUnitTest {
         assertTrue(expBinary - 1_700_000_010L >= 300L)
 
         assertEquals(listOf(1, 76), codec.candidateActiveIds("EUR/USD"))
+
+        // Settlement polling must continue with a bounded backoff instead of stopping after 24 seconds.
+        assertEquals(2_000L, codec.settlementRetryDelayMs(0))
+        assertEquals(4_000L, codec.settlementRetryDelayMs(1))
+        assertEquals(8_000L, codec.settlementRetryDelayMs(2))
+        assertEquals(15_000L, codec.settlementRetryDelayMs(3))
+        assertEquals(15_000L, codec.settlementRetryDelayMs(100))
+        assertEquals(2_000L, codec.settlementRetryDelayMs(-5))
     }
 }
 
@@ -1191,13 +1206,21 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
     override fun observeTradeCount(userId: String) =
         kotlinx.coroutines.flow.flowOf(trades.values.count { it.userId == userId })
 
+    override suspend fun getPendingIqOptionTrades(userId: String) =
+        trades.values.filter {
+            it.userId == userId && it.mode == "SIMULATION" && it.status == "OPEN" &&
+                it.brokerOrderId != null && it.expiresAtSec != null
+        }
+
     override suspend fun upsertTrade(trade: com.example.data.local.LocalTradeCacheEntity) {
         trades[trade.tradeId] = trade
     }
 
-    override suspend fun updateTradeSettlement(tradeId: String, exitPrice: Double, status: String, pnl: Double) {
-        val current = trades[tradeId] ?: return
+    override suspend fun updateTradeSettlement(tradeId: String, exitPrice: Double, status: String, pnl: Double): Int {
+        val current = trades[tradeId] ?: return 0
+        if (current.status != "OPEN") return 0
         trades[tradeId] = current.copy(exitPrice = exitPrice, status = status, pnl = pnl)
+        return 1
     }
 
     override fun observeDailySummaries(userId: String) =

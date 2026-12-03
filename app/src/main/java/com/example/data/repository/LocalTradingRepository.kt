@@ -91,6 +91,9 @@ class LocalTradingRepository(
     fun observeTrades(userId: String): Flow<List<TradeRecord>> =
         tradingDao.observeLocalTrades(userId).map { list -> list.map { it.toDomain() } }
 
+    suspend fun getPendingIqOptionTrades(userId: String): List<TradeRecord> =
+        withContext(Dispatchers.IO) { tradingDao.getPendingIqOptionTrades(userId).map { it.toDomain() } }
+
     fun observeDailySummaries(userId: String): Flow<List<DailyPnLSummary>> =
         tradingDao.observeDailySummaries(userId).map { list -> list.map { it.toDomain() } }
 
@@ -192,7 +195,9 @@ class LocalTradingRepository(
                 calibratedProbability = trade.calibratedProbability.coerceIn(0.0, 1.0),
                 explanation = trade.explanation.take(500),
                 createdAtMillis = if (trade.createdAtMillis > 0L) trade.createdAtMillis else now,
-                syncedToCloud = true
+                syncedToCloud = true,
+                brokerOrderId = trade.brokerOrderId?.trim()?.take(128)?.ifBlank { null },
+                expiresAtSec = trade.expiresAtSec?.takeIf { it > 0L }
             )
         )
         tradeId
@@ -203,7 +208,7 @@ class LocalTradingRepository(
         exitPrice: Double,
         status: TradeStatus,
         pnl: Double
-    ): Result<Unit> = runLocalWrite {
+    ): Result<Int> = runLocalWrite {
         tradingDao.updateTradeSettlement(
             tradeId = tradeId,
             exitPrice = exitPrice.coerceAtLeast(0.0),
@@ -380,7 +385,9 @@ class LocalTradingRepository(
             calibratedProbability = calibratedProbability,
             explanation = explanation,
             createdAtMillis = createdAtMillis,
-            updatedAtMillis = createdAtMillis
+            updatedAtMillis = createdAtMillis,
+            brokerOrderId = brokerOrderId,
+            expiresAtSec = expiresAtSec
         )
 
         internal fun LocalDailySummaryEntity.toDomain(): DailyPnLSummary = DailyPnLSummary(

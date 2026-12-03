@@ -371,6 +371,7 @@ class TradingViewModel(
                                         isRealBrokerSession = true
                                     )
                                     startMarketStream()
+                                    restorePendingIqTrades()
                                 }
                                 is IqOptionAuthOutcome.RequiresTwoFactor -> {
                                     _livePracticeSession.value = savedSession.copy(
@@ -1184,6 +1185,7 @@ class TradingViewModel(
                                     isRealBrokerSession = true
                                 )
                             }
+                            restorePendingIqTrades()
                         }
                         is IqOptionAuthOutcome.RequiresTwoFactor -> {
                             _livePracticeSession.update { s ->
@@ -1258,7 +1260,9 @@ class TradingViewModel(
                     marketRegime = snapshot.regime.name,
                     confidenceScore = currentSignal.confidenceScore,
                     calibratedProbability = currentSignal.calibratedProbability,
-                    explanation = "${currentSignal.explanation} [IQ Practice #${ack.brokerOrderId} | $routedLabel | Model: $modelTag]"
+                    explanation = "${currentSignal.explanation} [IQ Practice #${ack.brokerOrderId} | $routedLabel | Model: $modelTag]",
+                    brokerOrderId = ack.brokerOrderId,
+                    expiresAtSec = ack.expiresAtSec
                 )
                 localRepository.createTrade(pendingIqTrade)
 
@@ -1683,36 +1687,83 @@ class TradingViewModel(
         }
     }
 
-    private suspend fun watchIqOptionSettlement(meta: PendingIqTradeMeta) {
-        val waitMs = (meta.expiresAtSec * 1000L - System.currentTimeMillis()).coerceAtLeast(1500L)
-        var remaining = waitMs
-        while (remaining > 0L && pendingIqTrades.containsKey(meta.localTradeId)) {
-            val step = minOf(remaining, 2500L)
-            delay(step)
-            remaining -= step
-            val early = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
-            if (early != null) {
-                settleIqOptionTrade(meta, early)
-                return
+    private suspend fun restorePendingIqTrades() {
+        if (!iqOptionClient.isConnected ||
+            practiceSession.value.connectionMode != PracticeConnectionMode.IQ_OPTION_DIRECT
+        ) return
+
+        val storedTrades = localRepository.getPendingIqOptionTrades(currentUserId)
+        var restored = 0
+        for (trade in storedTrades) {
+            val brokerId = trade.brokerOrderId ?: continue
+            val expiry = trade.expiresAtSec ?: continue
+            val direction = TradeDirection.safeValueOf(trade.direction)
+            if (direction == TradeDirection.NO_TRADE) continue
+            val meta = PendingIqTradeMeta(
+                localTradeId = trade.id,
+                brokerOrderId = brokerId,
+                instrument = trade.instrument,
+                direction = direction,
+                amount = trade.amount,
+                entryPrice = trade.entryPrice,
+                expiresAtSec = expiry
+            )
+            if (pendingIqTrades.putIfAbsent(trade.id, meta) == null) {
+                viewModelScope.launch { watchIqOptionSettlement(meta) }
+                restored++
             }
         }
+        _terminalState.update { it.copy(unresolvedOrdersCount = pendingIqTrades.size) }
+        if (restored > 0) {
+            _snackbarMessage.value = "กู้คืนออเดอร์ IQ Option Practice จาก SQLite แล้ว $restored รายการ — เริ่มตรวจผลต่อโดยไม่ส่งคำสั่งซ้ำ"
+        }
+    }
 
-        // Poll up to 24s post-expiry for IQ Option settlement push or query
-        repeat(12) {
-            if (!pendingIqTrades.containsKey(meta.localTradeId)) return
-            delay(2000L)
-            val res = iqOptionClient.queryOptionResult(meta.brokerOrderId, meta.amount, meta.entryPrice).getOrNull()
-            if (res != null) {
-                settleIqOptionTrade(meta, res)
-                return
+    private suspend fun watchIqOptionSettlement(meta: PendingIqTradeMeta) {
+        // Wait until the broker's aligned expiry timestamp, not merely the selected label (1M/5M/15M).
+        val waitMs = (meta.expiresAtSec * 1000L - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (waitMs > 0L) delay(waitMs)
+
+        // Broker settlement publication can be delayed. Keep reconciling with bounded backoff
+        // until a definitive result arrives or this ViewModel is cancelled; never abandon OPEN trades.
+        var attempt = 0
+        while (pendingIqTrades.containsKey(meta.localTradeId) && viewModelScope.isActive) {
+            if (iqOptionClient.isConnected) {
+                val result = iqOptionClient.queryOptionResult(
+                    meta.brokerOrderId,
+                    meta.amount,
+                    meta.entryPrice
+                )
+                result.onSuccess { settlement ->
+                    if (settlement != null) {
+                        settleIqOptionTrade(meta, settlement)
+                    }
+                }.onFailure { error ->
+                    Log.w(TAG, "IQ Option settlement query failed for ${meta.brokerOrderId}: ${error.message}")
+                }
+                if (!pendingIqTrades.containsKey(meta.localTradeId)) return
             }
+            delay(com.example.data.remote.IqOptionProtocolCodec.settlementRetryDelayMs(attempt))
+            attempt = (attempt + 1).coerceAtMost(4)
         }
     }
 
     private suspend fun settleIqOptionTrade(meta: PendingIqTradeMeta, settlement: IqOptionSettlement) {
-        if (pendingIqTrades.remove(meta.localTradeId) == null) return
+        if (!pendingIqTrades.containsKey(meta.localTradeId)) return
         val finalStatus = if (settlement.won) TradeStatus.WON else TradeStatus.LOST
-        localRepository.settleTrade(meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl)
+        val persistedRows = localRepository.settleTrade(
+            meta.localTradeId, settlement.exitPrice, finalStatus, settlement.pnl
+        ).getOrElse { error ->
+            Log.e(TAG, "Could not persist IQ Option settlement for ${meta.brokerOrderId}", error)
+            return
+        }
+        if (persistedRows != 1) {
+            // Another reconciliation path already settled this row, or the local row is missing.
+            pendingIqTrades.remove(meta.localTradeId)
+            _terminalState.update { it.copy(unresolvedOrdersCount = pendingIqTrades.size) }
+            return
+        }
+        pendingIqTrades.remove(meta.localTradeId)
 
         val refreshedBal = iqOptionClient.refreshPracticeBalance().getOrNull()?.amount
             ?: (currentBalance() + settlement.pnl).coerceAtLeast(0.0)
