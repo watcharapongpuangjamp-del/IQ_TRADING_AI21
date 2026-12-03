@@ -33,6 +33,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun submitExternalCommand(intent: android.content.Intent?) {
+        // External command injection is available only in developer/debug builds.
+        // Release builds ignore the extra even though MainActivity is the launcher.
+        if (!BuildConfig.DEBUG) return
         val command = intent?.getStringExtra("iqta_command") ?: return
         ExternalTerminalCommandBus.submit(command)
     }
