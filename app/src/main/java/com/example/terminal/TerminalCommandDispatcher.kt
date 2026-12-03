@@ -80,7 +80,11 @@ object TerminalCommandDispatcher {
                         it.symbol.equals(requested.replace("-", "/"), true) ||
                             it.symbol.replace("/", "").equals(requested.replace("/", ""), true)
                     } ?: return "ไม่รองรับสินทรัพย์: $requested"
-                    if (match.symbol != state.selectedInstrument) onSelectInstrument(match.symbol)
+                    if (match.symbol != state.selectedInstrument) {
+                        return "BLOCKED: ตลาดที่ระบุ (" + match.symbol +
+                            ") ยังไม่ใช่ตลาดที่ Active — ใช้ market select " + match.symbol +
+                            " ก่อน แล้วจึงส่งคำสั่งอีกครั้ง"
+                    }
                 }
                 onManualTrade(direction)
                 "ส่งคำสั่ง ${direction.name} เข้าสู่เส้นทาง Order Coordinator แล้ว ตรวจสอบ Order Lifecycle เพื่อยืนยันผล"
