@@ -49,11 +49,21 @@ class TerminalCommandDispatcherTest {
     }
 
     @Test
-    fun tradeCommandRoutesPracticeOrderThroughCallback() {
+    fun verifiedPracticeSessionStillBlocksOrdersWhileGatewayIsReadOnly() {
         val trades = mutableListOf<TradeDirection?>()
         val state = TerminalUiState(accountMode = "PRACTICE", sessionVerified = true)
-        assertTrue(execute("trade buy EUR/USD", state, trades = trades).contains("Order Coordinator"))
-        assertEquals(listOf(TradeDirection.CALL), trades)
+        val response = execute("trade buy EUR/USD", state, trades = trades)
+        assertTrue(response.contains("READ ONLY"))
+        assertTrue(trades.isEmpty())
+    }
+
+    @Test
+    fun practiceAutoTradingIsBlockedWhileGatewayIsReadOnly() {
+        val autos = mutableListOf<Boolean>()
+        val state = TerminalUiState(accountMode = "PRACTICE", sessionVerified = true)
+        val response = execute("auto on", state, autos = autos)
+        assertTrue(response.contains("READ ONLY"))
+        assertTrue(autos.isEmpty())
     }
 
     @Test
