@@ -371,6 +371,7 @@ class TradingViewModel(
                                         isRealBrokerSession = true
                                     )
                                     startMarketStream()
+                                    restorePendingIqTrades()
                                 }
                                 is IqOptionAuthOutcome.RequiresTwoFactor -> {
                                     _livePracticeSession.value = savedSession.copy(
@@ -1258,7 +1259,9 @@ class TradingViewModel(
                     marketRegime = snapshot.regime.name,
                     confidenceScore = currentSignal.confidenceScore,
                     calibratedProbability = currentSignal.calibratedProbability,
-                    explanation = "${currentSignal.explanation} [IQ Practice #${ack.brokerOrderId} | $routedLabel | Model: $modelTag]"
+                    explanation = "${currentSignal.explanation} [IQ Practice #${ack.brokerOrderId} | $routedLabel | Model: $modelTag]",
+                    brokerOrderId = ack.brokerOrderId,
+                    expiresAtSec = ack.expiresAtSec
                 )
                 localRepository.createTrade(pendingIqTrade)
 
@@ -1680,6 +1683,38 @@ class TradingViewModel(
                     _snackbarMessage.value = "Reconciliation ไม่สำเร็จ: ${it.localizedMessage}"
                 }
             _terminalState.update { it.copy(isReconciling = false) }
+        }
+    }
+
+    private suspend fun restorePendingIqTrades() {
+        if (!iqOptionClient.isConnected ||
+            practiceSession.value.connectionMode != PracticeConnectionMode.IQ_OPTION_DIRECT
+        ) return
+
+        val storedTrades = localRepository.getPendingIqOptionTrades(currentUserId)
+        var restored = 0
+        for (trade in storedTrades) {
+            val brokerId = trade.brokerOrderId ?: continue
+            val expiry = trade.expiresAtSec ?: continue
+            val direction = TradeDirection.safeValueOf(trade.direction)
+            if (direction == TradeDirection.NO_TRADE) continue
+            val meta = PendingIqTradeMeta(
+                localTradeId = trade.id,
+                brokerOrderId = brokerId,
+                instrument = trade.instrument,
+                direction = direction,
+                amount = trade.amount,
+                entryPrice = trade.entryPrice,
+                expiresAtSec = expiry
+            )
+            if (pendingIqTrades.putIfAbsent(trade.id, meta) == null) {
+                viewModelScope.launch { watchIqOptionSettlement(meta) }
+                restored++
+            }
+        }
+        _terminalState.update { it.copy(unresolvedOrdersCount = pendingIqTrades.size) }
+        if (restored > 0) {
+            _snackbarMessage.value = "กู้คืนออเดอร์ IQ Option Practice จาก SQLite แล้ว $restored รายการ — เริ่มตรวจผลต่อโดยไม่ส่งคำสั่งซ้ำ"
         }
     }
 
