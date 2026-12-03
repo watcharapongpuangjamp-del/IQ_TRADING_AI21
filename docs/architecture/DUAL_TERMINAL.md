@@ -43,6 +43,8 @@ The connected Android device must be authorized for ADB. The app must be install
 - No `exec`, `eval`, shell expansion, file-system access, or arbitrary scripts.
 - Trade requests are routed through the existing ViewModel / Order Coordinator path and Risk Engine.
 - REAL account execution remains locked.
-- Practice account execution still requires a verified Practice session.
-- The dispatcher response reports request routing; broker acceptance/settlement must be confirmed from Order Lifecycle.
+- The current native IQ Option PRACTICE connector is READ ONLY: it can verify the account profile and balance, but it does not submit or track orders. PRACTICE order and auto-trading requests are therefore blocked; they are not simulated or silently redirected.
+- SIMULATION remains local-only. REAL execution remains locked.
+- External ADB command injection is accepted only by debug builds; release builds ignore the command extra.
+- Broker acceptance/settlement must be confirmed from Order Lifecycle once a future execution-capable connector is validated.
 - ADB access is a developer/operator interface. Keep USB/Wireless debugging disabled when not in use.
