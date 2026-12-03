@@ -56,6 +56,7 @@ import com.example.model.StrategyConfig
 import com.example.model.Timeframe
 import com.example.model.TradeDirection
 import com.example.model.UserProfile
+import com.example.ui.components.TerminalCommandConsole
 import com.example.ui.components.CandlestickChartPanel
 import com.example.ui.components.MultiTimeframeIntelligenceCard
 import com.example.ui.components.SimulatorReplayBarCard
@@ -80,6 +81,7 @@ fun TerminalScreen(
     onResetReplay: () -> Unit,
     onExitReplay: () -> Unit,
     onReconcileOrders: () -> Unit = {},
+    onExecuteCommand: (String) -> String,
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
@@ -231,6 +233,8 @@ fun TerminalScreen(
                 }
             }
         }
+
+        item { TerminalCommandConsole(onExecute = onExecuteCommand) }
 
         // 1a. Unresolved Order Reconciliation Guard Banner
         if (terminalState.unresolvedOrdersCount > 0) {
