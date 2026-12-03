@@ -208,7 +208,7 @@ class LocalTradingRepository(
         exitPrice: Double,
         status: TradeStatus,
         pnl: Double
-    ): Result<Unit> = runLocalWrite {
+    ): Result<Int> = runLocalWrite {
         tradingDao.updateTradeSettlement(
             tradeId = tradeId,
             exitPrice = exitPrice.coerceAtLeast(0.0),
