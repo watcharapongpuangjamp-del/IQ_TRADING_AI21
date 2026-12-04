@@ -239,3 +239,19 @@ not claim that equal counts make individual trades paired observations; it only 
 matched market/time scope and equal sample volume. Paper outcomes remain based on supplied
 exit prices, not broker-confirmed settlements. A passing report permits only a separately
 reviewed next test. Champion selection and runtime routing remain explicit manual actions.
+
+
+## Read-only paper performance dashboard projection
+
+`PaperDashboardService` builds a JSON-safe snapshot from `PaperTradeSimulator` for a
+future API or Android presentation layer. It returns overall metrics, grouped metrics by
+provider/asset/timeframe/model/strategy, and a bounded recent-trades list. Decimal values
+are serialized as strings to avoid floating-point loss. An unbounded profit factor is
+represented as `null` with `profit_factor_unbounded=true`, keeping the payload JSON-safe.
+
+The projection is read-only and explicitly labels its source as
+`LOCAL_SQLITE_PAPER_LEDGER` and `is_broker_data=false`. It is not yet mounted as a FastAPI
+route or connected to the Android P&L screen. The existing P&L screen reports the app's
+separate local trading repository/backend order data; it must not silently mix those
+records with this isolated hybrid paper ledger. API/database wiring and a dedicated UI
+surface require a later integration step with an explicit local database path.
