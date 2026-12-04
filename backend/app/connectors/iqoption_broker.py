@@ -55,11 +55,45 @@ def normalize_iq_ticker(raw_name: str) -> str:
     for prefix in ("FRONT.", "CRYPTO.", "FOREX.", "STOCKS.", "COMMODITIES."):
         if clean.startswith(prefix):
             clean = clean[len(prefix):]
-    return clean.replace("/", "").replace("_", "").replace(" ", "")
+    clean = (
+        clean.replace("(OTC)", "-OTC")
+        .replace(" OTC", "-OTC")
+        .replace("/", "")
+        .replace("_", "")
+        .replace(" ", "")
+    )
+    while "--" in clean:
+        clean = clean.replace("--", "-")
+    return clean
 
 
 def is_within_iq_schedule(schedule: Any, now_epoch_sec: int) -> bool:
-    return True
+    if not schedule:
+        return True
+    if not isinstance(schedule, list):
+        return True
+    for item in schedule:
+        open_sec = -1
+        close_sec = -1
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            try:
+                open_sec = int(item[0])
+                close_sec = int(item[1])
+            except (TypeError, ValueError):
+                continue
+        elif isinstance(item, dict):
+            try:
+                open_sec = int(item.get("open", -1))
+                close_sec = int(item.get("close", -1))
+            except (TypeError, ValueError):
+                continue
+        if open_sec > 10_000_000_000:
+            open_sec //= 1000
+        if close_sec > 10_000_000_000:
+            close_sec //= 1000
+        if open_sec > 0 and close_sec > open_sec and open_sec <= now_epoch_sec < close_sec:
+            return True
+    return False
 
 
 class TwoFactorRequiredError(RuntimeError):
@@ -211,7 +245,7 @@ def compute_iq_expiration_timestamp(now_epoch_sec: int, expiry_seconds: int) -> 
     if option_type_id == 3:
         current_minute = now_epoch_sec - (now_epoch_sec % 60)
         seconds_left = 60 - (now_epoch_sec % 60)
-        base_minute = current_minute + (120 if seconds_left < 30 else 60)
+        base_minute = current_minute + (120 if seconds_left < 35 else 60)
         expired = base_minute + (minutes - 1) * 60
         return expired, option_type_id
 
@@ -904,23 +938,26 @@ class IQOptionBrokerConnector(BrokerConnector):
             except Exception:
                 latest_price = 0.0
 
-        tried: set[Tuple[int, int]] = set()
+        tried: set[Tuple[int, int, int]] = set()
         refreshed_once = False
         last_err_detail = "Broker rejected Practice order."
         idx = 0
+        option_id: Any = None
+        msg_dict: Dict[str, Any] = {}
+        expired = self._server_now_sec() + max(60, expiry_seconds)
         while idx < len(targets):
             target = targets[idx]
             idx += 1
             aid = int(target["active_id"])
             opt_pref = int(target["option_type_id"])
-            if (aid, opt_pref) in tried:
+            profit_percent = int(target.get("profit_percent") or default_profit)
+            if (aid, opt_pref, profit_percent) in tried:
                 continue
-            tried.add((aid, opt_pref))
+            tried.add((aid, opt_pref, profit_percent))
 
-            eff_expiry = max(expiry_seconds, 360) if opt_pref == 1 else min(expiry_seconds, 300)
+            eff_expiry = max(expiry_seconds, 360) if opt_pref == 1 else min(max(expiry_seconds, 60), 300)
             now_sec = self._server_now_sec()
             expired, option_type_id = compute_iq_expiration_timestamp(now_sec, eff_expiry)
-            profit_percent = int(target.get("profit_percent") or default_profit)
 
             resp = await self._send_message(
                 "binary-options.open-option",
@@ -944,12 +981,32 @@ class IQOptionBrokerConnector(BrokerConnector):
                 self._active_id_cache[instrument] = aid
                 break
 
-            last_err_detail = str(msg_dict.get("message") or msg_dict.get("reason") or msg or "Broker rejected Practice order.")
+            last_err_detail = str(
+                msg_dict.get("message")
+                or msg_dict.get("reason")
+                or msg_dict.get("error")
+                or msg
+                or "Broker rejected Practice order."
+            )
             lower_err = last_err_detail.lower()
-            if not any(k in lower_err for k in ("not available", "cannot purchase", "suspended", "closed", "expired", "disabled", "profit")):
-                option_id = None
-                break
+            is_terminal_account_err = any(
+                k in lower_err
+                for k in (
+                    "insufficient",
+                    "not enough",
+                    "balance",
+                    "unauthorized",
+                    "forbidden",
+                    "blocked",
+                    "minimum amount",
+                    "min amount",
+                    "maximum amount",
+                    "max amount",
+                )
+            )
             option_id = None
+            if is_terminal_account_err:
+                break
             if not refreshed_once:
                 refreshed_once = True
                 await self._ensure_init_data(force=True)

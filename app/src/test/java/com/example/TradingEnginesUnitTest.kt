@@ -1200,6 +1200,83 @@ class TradingEnginesUnitTest {
         assertTrue(suggestions.any { it.command == "strategy" })
         assertTrue(suggestions.any { it.command == "stop" })
     }
+
+    @Test
+    fun orderRejectionFixes_codecNormalization_35sBuffer_errorClassifier_andStaleOpenCleanup() = kotlinx.coroutines.test.runTest {
+        val codec = com.example.data.remote.IqOptionProtocolCodec
+
+        // 1. "(OTC)" and " OTC" ticker normalization
+        assertEquals("EURUSD-OTC", codec.normalizeTicker("EUR/USD (OTC)"))
+        assertEquals("GBPUSD-OTC", codec.normalizeTicker("front.GBPUSD OTC"))
+
+        // 2. 35s purchase cutoff prevents in-flight expiry rejections at 32s left
+        val (exp32sLeft, type32) = codec.computeExpirationTimestamp(1_700_000_028L, 30)
+        assertEquals(3, type32)
+        assertEquals(1_700_000_100L, exp32sLeft)
+
+        // 3. Error classification
+        assertTrue(codec.isTerminalAccountOrStakeError("Insufficient balance on account"))
+        assertFalse(codec.isTerminalAccountOrStakeError("Incorrect profit percent"))
+        assertTrue(codec.isRetryableAvailabilityError("Incorrect profit percent"))
+        assertTrue(codec.isRetryableAvailabilityError("IQ Option error (status=4101)"))
+
+        // 4. Stale OPEN trade cleanup prevents phantom exposure blocking orders
+        val dao = InMemoryTradingDao()
+        val repo = com.example.data.repository.LocalTradingRepository(dao)
+        repo.ensureUserBootstrap("local_trader")
+
+        // Verify StrategyConfig keeps 30s Blitz expiry
+        val savedStrategy = StrategyConfig(
+            id = "blitz_strat",
+            userId = "local_trader",
+            instrument = "EUR/USD-OTC",
+            timeframe = "1m",
+            expirySeconds = 30
+        )
+        repo.saveStrategy(savedStrategy).getOrThrow()
+        assertEquals(30, dao.getStrategiesOnce("local_trader").first { it.id == "blitz_strat" }.expirySeconds)
+
+        val oldTime = 1_700_000_000_000L
+        val recentTime = 1_700_002_000_000L
+        repo.createTrade(
+            com.example.model.TradeRecord(
+                id = "stale_orphaned_1",
+                userId = "local_trader",
+                instrument = "EUR/USD",
+                timeframe = "1m",
+                direction = "CALL",
+                mode = "SIMULATION",
+                amount = 100.0,
+                entryPrice = 1.085,
+                status = "OPEN",
+                createdAtMillis = oldTime
+            )
+        ).getOrThrow()
+        repo.createTrade(
+            com.example.model.TradeRecord(
+                id = "active_tracked_2",
+                userId = "local_trader",
+                instrument = "EUR/USD",
+                timeframe = "1m",
+                direction = "PUT",
+                mode = "SIMULATION",
+                amount = 25.0,
+                entryPrice = 1.085,
+                status = "OPEN",
+                createdAtMillis = oldTime
+            )
+        ).getOrThrow()
+
+        val cleared = repo.cancelStaleOpenTrades(
+            userId = "local_trader",
+            activeTradeIds = setOf("active_tracked_2"),
+            staleBeforeMillis = recentTime
+        ).getOrThrow()
+        assertEquals(1, cleared)
+        assertEquals("CANCELLED", dao.trades["stale_orphaned_1"]?.status)
+        assertEquals("OPEN", dao.trades["active_tracked_2"]?.status)
+        assertEquals(1, dao.getOpenTradesOnce("local_trader").size)
+    }
 }
 
 private class InMemoryTradingDao : com.example.data.local.TradingDao {
@@ -1247,6 +1324,9 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
 
     override fun observeLocalTrades(userId: String) =
         kotlinx.coroutines.flow.flowOf(trades.values.filter { it.userId == userId })
+
+    override suspend fun getOpenTradesOnce(userId: String) =
+        trades.values.filter { it.userId == userId && it.status == "OPEN" }
 
     override fun observeTradeCount(userId: String) =
         kotlinx.coroutines.flow.flowOf(trades.values.count { it.userId == userId })

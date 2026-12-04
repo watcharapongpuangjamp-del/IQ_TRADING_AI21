@@ -1268,6 +1268,165 @@ class TestPurePythonEngines(unittest.TestCase):
         self.assertFalse(invalid_parsed.valid)
         self.assertIn("Unknown command", invalid_parsed.error or "")
 
+    def test_order_rejection_fixes_blitz30_schedule_and_profit_retry(self):
+        from app.connectors.iqoption_broker import (
+            compute_iq_expiration_timestamp,
+            is_within_iq_schedule,
+            normalize_iq_ticker,
+        )
+
+        # 1. "(OTC)" normalization & schedule window enforcement
+        self.assertEqual(normalize_iq_ticker("EUR/USD (OTC)"), "EURUSD-OTC")
+        self.assertEqual(normalize_iq_ticker("front.GBPUSD OTC"), "GBPUSD-OTC")
+        self.assertFalse(is_within_iq_schedule([[1699990000, 1699995000]], 1700000000))
+        self.assertTrue(is_within_iq_schedule([[1699990000, 1700010000]], 1700000000))
+
+        # 2. 35s expiration cutoff avoids in-flight expiry rejection at 32s left
+        exp_32s, otype_32s = compute_iq_expiration_timestamp(1_700_000_028, 30)
+        self.assertEqual(otype_32s, 3)
+        self.assertEqual(exp_32s, 1_700_000_100)
+
+        # 3. SimulationConnector accepts 30s Blitz expiry and schemas allow >= 30s
+        from app.connectors.simulation import SimulationConnector
+
+        sim_conn = SimulationConnector()
+        asyncio.run(sim_conn.connect())
+        sim_res = asyncio.run(
+            sim_conn.submit_order("EUR/USD-OTC", "1m", "CALL", 25.0, 30, "corr_sim_blitz_30")
+        )
+        self.assertIn(sim_res.lifecycle_state, ("SETTLED", "PENDING"))
+
+        try:
+            from app.schemas import OrderSubmitRequest  # type: ignore
+            req = OrderSubmitRequest(
+                instrument="EUR/USD-OTC",
+                timeframe="1m",
+                direction="CALL",
+                amount=25.0,
+                expiry_seconds=30,
+                mode="SIMULATION",
+            )
+            self.assertEqual(req.expiry_seconds, 30)
+        except ImportError:
+            pass
+
+        # 4. Connector refreshes init snapshot & retries when profit_percent changes on rejection
+        class _ProfitRefreshWs:
+            def __init__(self) -> None:
+                self._queue: asyncio.Queue[str] = asyncio.Queue()
+                self.init_calls = 0
+                self.open_attempts: List[Dict[str, Any]] = []
+
+            async def send(self, raw: str) -> None:
+                frame = json.loads(raw)
+                name = frame.get("name")
+                rid = frame.get("request_id")
+                msg = frame.get("msg")
+                if name == "ssid":
+                    await self._queue.put(json.dumps({"name": "ssid", "request_id": rid, "msg": True}))
+                    return
+                mname = msg.get("name")
+                if mname == "internal-billing.get-balances":
+                    await self._queue.put(
+                        json.dumps(
+                            {
+                                "name": "balances",
+                                "request_id": rid,
+                                "msg": [{"id": 44444, "type": 4, "amount": 9000.0, "currency": "USD"}],
+                            }
+                        )
+                    )
+                elif mname == "get-initialization-data":
+                    self.init_calls += 1
+                    commission = 15 if self.init_calls == 1 else 20  # 85% -> 80% on refresh
+                    await self._queue.put(
+                        json.dumps(
+                            {
+                                "name": "initialization-data",
+                                "request_id": rid,
+                                "msg": {
+                                    "turbo": {
+                                        "actives": {
+                                            "76": {
+                                                "id": 76,
+                                                "name": "front.EURUSD-OTC",
+                                                "enabled": True,
+                                                "is_suspended": False,
+                                                "option": {"profit": {"commission": commission}},
+                                            }
+                                        }
+                                    },
+                                    "binary": {"actives": {}},
+                                },
+                            }
+                        )
+                    )
+                elif mname == "get-candles":
+                    now_s = int(time.time()) - 1800
+                    c_list = [
+                        {"from": now_s + i * 60, "open": 1.084, "close": 1.085, "max": 1.086, "min": 1.083, "volume": 100}
+                        for i in range(30)
+                    ]
+                    await self._queue.put(json.dumps({"name": "candles", "request_id": rid, "msg": {"candles": c_list}}))
+                elif mname == "binary-options.open-option":
+                    body = msg.get("body", {})
+                    self.open_attempts.append(body)
+                    if int(body.get("profit_percent", 0)) == 85:
+                        await self._queue.put(
+                            json.dumps(
+                                {
+                                    "name": "option-rejected",
+                                    "request_id": rid,
+                                    "status": 4001,
+                                    "msg": {"error": "Incorrect profit percent"},
+                                }
+                            )
+                        )
+                    else:
+                        await self._queue.put(
+                            json.dumps(
+                                {
+                                    "name": "option-opened",
+                                    "request_id": rid,
+                                    "status": 2000,
+                                    "msg": {"id": 555666, "value": 1.085},
+                                }
+                            )
+                        )
+
+            async def recv(self) -> str:
+                return await self._queue.get()
+
+            async def close(self) -> None:
+                await self._queue.put("")
+
+        fake_ws = _ProfitRefreshWs()
+
+        async def _http_ok(_m: str, _u: str, _p: Dict[str, Any], _t: float):
+            return 200, {"code": "success", "data": {"ssid": "ssid_profit_retry"}}, {}
+
+        async def _ws_ok(_u: str):
+            return fake_ws
+
+        async def run_retry_test() -> None:
+            conn = IQOptionBrokerConnector(
+                email="retry.test@iqoption.com",
+                password="pw_secret",
+                balance_mode="PRACTICE",
+                http_transport=_http_ok,
+                ws_factory=_ws_ok,
+            )
+            self.assertTrue(await conn.connect())
+            res = await conn.submit_order("EUR/USD-OTC", "1m", "CALL", 25.0, 30, "corr_blitz_30")
+            self.assertEqual(res.status, "PENDING")
+            self.assertEqual(res.broker_order_id, "555666")
+            self.assertGreaterEqual(len(fake_ws.open_attempts), 2)
+            self.assertEqual(fake_ws.open_attempts[0]["profit_percent"], 85)
+            self.assertEqual(fake_ws.open_attempts[-1]["profit_percent"], 80)
+            await conn.disconnect()
+
+        asyncio.run(run_retry_test())
+
 
 if __name__ == "__main__":
     unittest.main()

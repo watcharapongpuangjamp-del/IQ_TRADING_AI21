@@ -250,6 +250,51 @@ class ExampleRobolectricTest {
       org.junit.Assert.assertNotNull(digPicked)
       assertEquals("do1A_SPT", digPicked?.instrumentId)
       assertEquals(12L, digPicked?.instrumentIndex)
+
+      // 8. scheduleOpen == false on regular EURUSD forces open EURUSD-OTC first & error response extraction
+      val closedRegularJson = org.json.JSONObject(
+        """
+        {
+          "turbo": {
+            "actives": {
+              "1": {
+                "id": 1,
+                "name": "front.EURUSD",
+                "enabled": true,
+                "is_suspended": false,
+                "schedule": [[1699990000, 1699995000]],
+                "option": {"profit": {"commission": 15}}
+              },
+              "76": {
+                "id": 76,
+                "name": "front.EURUSD-OTC",
+                "enabled": true,
+                "is_suspended": false,
+                "schedule": [[1699990000, 1700010000]],
+                "option": {"profit": {"commission": 13}}
+              }
+            }
+          },
+          "binary": {"actives": {}}
+        }
+        """.trimIndent()
+      )
+      val closedSnap = codec.parseInitializationData(closedRegularJson, nowSec)
+      org.junit.Assert.assertNotNull(closedSnap)
+      val resolvedTargets = codec.resolveTradableTargets("EUR/USD", 30, closedSnap)
+      org.junit.Assert.assertTrue(resolvedTargets.isNotEmpty())
+      assertEquals(76, resolvedTargets.first().activeId)
+      org.junit.Assert.assertTrue(resolvedTargets.first().isTradableNow)
+
+      val errAck = codec.parseOpenOptionResponse(
+        frame = org.json.JSONObject("""{"status":4001,"msg":{"error":"Commission changed"}}"""),
+        expiredEpochSec = 1_700_000_100L,
+        optionTypeId = 3,
+        activeId = 76,
+        fallbackEntryPrice = 1.085
+      )
+      org.junit.Assert.assertFalse(errAck.accepted)
+      assertEquals("Commission changed", errAck.rejectedReason)
     }
 
   @Test

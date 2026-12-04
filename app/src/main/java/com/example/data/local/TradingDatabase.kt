@@ -173,6 +173,9 @@ interface TradingDao {
     @Query("SELECT * FROM local_trade_logs WHERE userId = :userId ORDER BY createdAtMillis DESC LIMIT 500")
     fun observeLocalTrades(userId: String): Flow<List<LocalTradeCacheEntity>>
 
+    @Query("SELECT * FROM local_trade_logs WHERE userId = :userId AND status = 'OPEN'")
+    suspend fun getOpenTradesOnce(userId: String): List<LocalTradeCacheEntity>
+
     @Query("SELECT COUNT(*) FROM local_trade_logs WHERE userId = :userId")
     fun observeTradeCount(userId: String): Flow<Int>
 

@@ -317,6 +317,11 @@ class TradingViewModel(
         viewModelScope.launch {
             localRepository.ensureUserBootstrap(currentUserId, userDisplayName, userEmail)
                 .onFailure { _snackbarMessage.value = "เตรียมฐานข้อมูล SQLite เริ่มต้นไม่สำเร็จ: ${it.localizedMessage}" }
+            localRepository.cancelStaleOpenTrades(
+                userId = currentUserId,
+                activeTradeIds = pendingIqTrades.keys.toSet(),
+                staleBeforeMillis = System.currentTimeMillis() - 20 * 60_000L
+            )
 
             val savedSession = runCatching { credentialVault.practiceSessionFlow.first() }.getOrNull()
             if (savedSession != null && savedSession.isAuthenticated && savedSession.rememberSession) {
@@ -902,7 +907,7 @@ class TradingViewModel(
 
         val policy = currentRiskPolicy()
         val todaySummary = todaySummary()
-        val openExposure = currentTrades().filter { it.status == TradeStatus.OPEN.name }.sumOf { it.amount }
+        val openExposure = activeOpenExposure()
         val mode = currentExecutionMode()
 
         val riskCheck = RiskManagementEngine.validateOrder(
@@ -1125,7 +1130,7 @@ class TradingViewModel(
             _terminalState.update { it.copy(executionStage = ExecutionStage.RISK_VALIDATION) }
             val policy = currentRiskPolicy()
             val today = todaySummary()
-            val openExposure = currentTrades().filter { it.status == TradeStatus.OPEN.name }.sumOf { it.amount }
+            val openExposure = activeOpenExposure()
             val mode = currentExecutionMode()
 
             val riskResult = RiskManagementEngine.validateOrder(
@@ -1139,6 +1144,7 @@ class TradingViewModel(
                 lastLossTimestampMillis = _terminalState.value.lastLossTimestampMillis
             )
 
+            _terminalState.update { it.copy(riskValidation = riskResult) }
             if (!riskResult.allowed) {
                 if (isAuto && (policy.emergencyStopped || riskResult.remainingDailyTrades == 0 || riskResult.remainingLossBudget <= 0.0)) {
                     localRepository.saveRiskPolicy(policy.copy(autoTradeEnabled = false))
@@ -1241,7 +1247,8 @@ class TradingViewModel(
                     direction = directionToUse.name,
                     amount = strategy.tradeAmount,
                     expirySeconds = strategy.expirySeconds,
-                    fallbackEntryPrice = entryPrice
+                    fallbackEntryPrice = entryPrice,
+                    preferDigital = (_terminalState.value.tradingInvestmentMode == TradingInvestmentMode.DIGITAL)
                 )
                 if (orderRes.isFailure) {
                     val safeErr = SecretRedactor.redact(orderRes.exceptionOrNull()?.localizedMessage)
@@ -1662,9 +1669,7 @@ class TradingViewModel(
 
     fun reconcileBackendOrders(orderId: String? = null) {
         viewModelScope.launch {
-            if (practiceSession.value.connectionMode == PracticeConnectionMode.IQ_OPTION_DIRECT &&
-                pendingIqTrades.isNotEmpty()
-            ) {
+            if (practiceSession.value.connectionMode == PracticeConnectionMode.IQ_OPTION_DIRECT) {
                 _terminalState.update { it.copy(isReconciling = true) }
                 var settledCount = 0
                 val targets = pendingIqTrades.values.toList()
@@ -1676,16 +1681,22 @@ class TradingViewModel(
                         settledCount++
                     }
                 }
+                val staleCleared = localRepository.cancelStaleOpenTrades(
+                    userId = currentUserId,
+                    activeTradeIds = pendingIqTrades.keys.toSet(),
+                    staleBeforeMillis = System.currentTimeMillis() - 15 * 60_000L
+                ).getOrDefault(0)
                 _terminalState.update {
                     it.copy(
                         isReconciling = false,
                         unresolvedOrdersCount = pendingIqTrades.size
                     )
                 }
-                _snackbarMessage.value = if (settledCount > 0) {
-                    "ตรวจสอบและปิดบัญชี IQ Option Practice แล้ว $settledCount รายการ"
-                } else {
-                    "ออเดอร์ IQ Option Practice ยังไม่หมดอายุ (รอผล ${pendingIqTrades.size} รายการ)"
+                _snackbarMessage.value = when {
+                    settledCount > 0 -> "ตรวจสอบและปิดบัญชี IQ Option Practice แล้ว $settledCount รายการ"
+                    staleCleared > 0 -> "เคลียร์ออเดอร์ค้างเก่าจากเซสชันก่อนแล้ว $staleCleared รายการ"
+                    pendingIqTrades.isNotEmpty() -> "ออเดอร์ IQ Option Practice ยังไม่หมดอายุ (รอผล ${pendingIqTrades.size} รายการ)"
+                    else -> "ไม่พบออเดอร์ IQ Option Practice ที่ค้างอยู่"
                 }
                 return@launch
             }
@@ -2979,11 +2990,28 @@ class TradingViewModel(
     private fun effectiveActiveStrategy(): StrategyConfig {
         val base = activeStrategy()
         val term = _terminalState.value
+        val resolvedExpiry = when (term.tradingInvestmentMode) {
+            TradingInvestmentMode.BLITZ -> 30
+            TradingInvestmentMode.BINARY -> term.selectedTimeframe.defaultExpirySec
+            TradingInvestmentMode.DIGITAL -> maxOf(term.selectedTimeframe.defaultExpirySec, 300)
+            TradingInvestmentMode.FUTURE -> maxOf(term.selectedTimeframe.defaultExpirySec, 900)
+        }
         return base.copy(
             instrument = term.selectedInstrument,
             timeframe = term.selectedTimeframe.code,
-            expirySeconds = term.selectedTimeframe.defaultExpirySec
+            expirySeconds = resolvedExpiry
         )
+    }
+
+    private fun activeOpenExposure(): Double {
+        val now = System.currentTimeMillis()
+        val staleCutoff = now - 30 * 60_000L
+        return currentTrades()
+            .filter {
+                it.status == TradeStatus.OPEN.name &&
+                    (pendingIqTrades.containsKey(it.id) || it.createdAtMillis >= staleCutoff)
+            }
+            .sumOf { it.amount }
     }
 
     private fun currentRiskPolicy(): RiskPolicy =
@@ -3224,14 +3252,6 @@ class TradingViewModel(
                 }
 
                 is ParsedTerminalCommand.PlaceOrder -> {
-                    if (policy.emergencyStopped) {
-                        appendCommandLog(
-                            safeCommandText,
-                            TerminalCommandStatus.ERROR,
-                            listOf("ถูกปฏิเสธโดย Risk Gate: Emergency Kill Stop กำลังทำงาน (พิมพ์ 'resume' เพื่อปลดล็อก)")
-                        )
-                        return@launch
-                    }
                     if (term.isOrderInFlight) {
                         appendCommandLog(
                             safeCommandText,
@@ -3241,15 +3261,35 @@ class TradingViewModel(
                         return@launch
                     }
                     val targetAmount = parsed.amountOverride ?: strategy.tradeAmount
-                    if (targetAmount > policy.maxTradeAmount) {
+                    val resolvedDirection = parsed.direction ?: term.signalAnalysis?.direction ?: TradeDirection.NO_TRADE
+                    if (resolvedDirection == TradeDirection.NO_TRADE) {
                         appendCommandLog(
                             safeCommandText,
-                            TerminalCommandStatus.ERROR,
-                            listOf("Risk Gate ปฏิเสธ: วงเงิน $${format2(targetAmount)} เกินเพดานสูงสุด $${format2(policy.maxTradeAmount)} ต่อไม้")
+                            TerminalCommandStatus.WARNING,
+                            listOf("AI แนะนำ NO TRADE สำหรับ ${term.selectedInstrument} — พิมพ์ 'call' หรือ 'put' หากต้องการส่งคำสั่ง Manual")
                         )
                         return@launch
                     }
-                    val dirLabel = parsed.direction?.name ?: "AI AUTO (${term.signalAnalysis?.direction?.name ?: "EVAL"})"
+                    val preRiskCheck = RiskManagementEngine.validateOrder(
+                        policy = policy,
+                        todaySummary = todaySummary(),
+                        openExposure = activeOpenExposure(),
+                        requestedAmount = targetAmount,
+                        direction = resolvedDirection,
+                        mode = currentExecutionMode(),
+                        backendReadyForLive = _backendHealth.value.liveAuthorized,
+                        lastLossTimestampMillis = term.lastLossTimestampMillis
+                    )
+                    _terminalState.update { it.copy(riskValidation = preRiskCheck) }
+                    if (!preRiskCheck.allowed) {
+                        appendCommandLog(
+                            safeCommandText,
+                            TerminalCommandStatus.ERROR,
+                            listOf("Risk Gate ปฏิเสธ: ${preRiskCheck.reason}")
+                        )
+                        return@launch
+                    }
+                    val dirLabel = parsed.direction?.name ?: "AI AUTO (${resolvedDirection.name})"
                     appendCommandLog(
                         safeCommandText,
                         TerminalCommandStatus.SUCCESS,

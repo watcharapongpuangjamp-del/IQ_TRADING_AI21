@@ -307,7 +307,7 @@ class OrderSubmitRequest(BaseModel):
     timeframe: str = Field(..., pattern="^(1m|5m|15m)$")
     direction: TradeDirection
     amount: float = Field(..., ge=1.0, le=100_000.0)
-    expiry_seconds: int = Field(default=60, ge=60, le=3600)
+    expiry_seconds: int = Field(default=60, ge=30, le=3600)
     mode: ExecutionMode = ExecutionMode.SIMULATION
     idempotency_key: str = Field(..., min_length=8, max_length=128)
 

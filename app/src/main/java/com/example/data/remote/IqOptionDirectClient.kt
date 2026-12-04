@@ -57,7 +57,7 @@ data class TradableActiveCandidate(
     val profitPercent: Int
 ) {
     val isTradableNow: Boolean
-        get() = enabled && !isSuspended
+        get() = enabled && !isSuspended && scheduleOpen
 }
 
 data class InitializationSnapshot(
@@ -148,7 +148,16 @@ object IqOptionProtocolCodec {
                 clean = clean.removePrefix(prefix)
             }
         }
-        return clean.replace("/", "").replace("_", "").replace(" ", "")
+        clean = clean
+            .replace("(OTC)", "-OTC")
+            .replace(" OTC", "-OTC")
+            .replace("/", "")
+            .replace("_", "")
+            .replace(" ", "")
+        while (clean.contains("--")) {
+            clean = clean.replace("--", "-")
+        }
+        return clean
     }
 
     fun isExplicitOtcInstrument(instrument: String): Boolean =
@@ -288,14 +297,19 @@ object IqOptionProtocolCodec {
 
         if (initSnapshot != null) {
             val openMatches = initSnapshot.candidates.filter { it.isTradableNow }
-            if (explicitOtc) {
-                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
-                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
-            } else {
-                openMatches.filter { it.normalizedTicker == rootTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
-                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
-                openMatches.filter { it.normalizedTicker == rootTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
-                openMatches.filter { it.normalizedTicker == otcTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
+            val fallbackEnabledMatches = initSnapshot.candidates.filter { it.enabled && !it.isSuspended }
+            for (pool in listOf(openMatches, fallbackEnabledMatches)) {
+                if (pool.isEmpty()) continue
+                if (explicitOtc) {
+                    pool.filter { it.normalizedTicker == otcTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
+                    pool.filter { it.normalizedTicker == otcTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
+                } else {
+                    pool.filter { it.normalizedTicker == rootTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
+                    pool.filter { it.normalizedTicker == otcTicker && it.optionTypeId == preferredType }.forEach(::addCandidate)
+                    pool.filter { it.normalizedTicker == rootTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
+                    pool.filter { it.normalizedTicker == otcTicker && it.optionTypeId == alternateType }.forEach(::addCandidate)
+                }
+                if (ordered.isNotEmpty()) break
             }
         }
 
@@ -337,17 +351,41 @@ object IqOptionProtocolCodec {
         }.distinct()
     }
 
-    fun isRetryableAvailabilityError(reason: String?): Boolean {
+    fun isTerminalAccountOrStakeError(reason: String?): Boolean {
         val lower = reason.orEmpty().lowercase()
-        return lower.contains("not available") ||
+        if (lower.isBlank()) return false
+        return lower.contains("insufficient") ||
+            lower.contains("not enough") ||
+            lower.contains("balance") ||
+            lower.contains("unauthorized") ||
+            lower.contains("forbidden") ||
+            lower.contains("blocked") ||
+            lower.contains("minimum amount") ||
+            lower.contains("min amount") ||
+            lower.contains("maximum amount") ||
+            lower.contains("max amount")
+    }
+
+    fun isRetryableAvailabilityError(reason: String?): Boolean {
+        if (isTerminalAccountOrStakeError(reason)) return false
+        val lower = reason.orEmpty().lowercase()
+        return lower.isBlank() ||
+            lower.contains("not available") ||
             lower.contains("cannot purchase") ||
+            lower.contains("purchase") ||
             lower.contains("suspended") ||
             lower.contains("closed") ||
             lower.contains("expired") ||
             lower.contains("disabled") ||
             lower.contains("active") ||
+            lower.contains("asset") ||
+            lower.contains("market") ||
             lower.contains("commission") ||
-            lower.contains("profit")
+            lower.contains("profit") ||
+            lower.contains("time") ||
+            lower.contains("late") ||
+            lower.contains("status=") ||
+            lower == "false"
     }
 
     fun selectDigitalInstrument(
@@ -367,7 +405,7 @@ object IqOptionProtocolCodec {
             var exp = item.optLong("expiration", 0L)
             if (exp > 10_000_000_000L) exp /= 1000L
             val deadtime = item.optLong("deadtime", 30L).coerceAtLeast(10L)
-            if (exp <= nowEpochSec + deadtime) continue
+            if (exp <= nowEpochSec + deadtime + 5L) continue
             val period = item.optLong("period", 60L)
             val periodPenalty = kotlin.math.abs(period - periodSec.toLong())
             buckets.add(Triple(periodPenalty, exp, item))
@@ -519,7 +557,7 @@ object IqOptionProtocolCodec {
         if (optionTypeId == 3) {
             val currentMinute = nowEpochSec - (nowEpochSec % 60L)
             val secondsLeft = 60L - (nowEpochSec % 60L)
-            val baseMinute = currentMinute + if (secondsLeft < 30L) 120L else 60L
+            val baseMinute = currentMinute + if (secondsLeft < 35L) 120L else 60L
             val expired = baseMinute + (minutes - 1) * 60L
             return expired to optionTypeId
         }
@@ -605,9 +643,13 @@ object IqOptionProtocolCodec {
             ?: msg?.opt("option_id")?.toString()?.takeIf { it.isNotBlank() && it != "null" }
 
         if ((statusCode >= 4000) || optionId == null) {
+            val errorsFirst = msg?.optJSONArray("errors")?.opt(0)?.toString()?.takeIf { it.isNotBlank() && it != "null" }
             val detail = msg?.optString("message", "")?.takeIf { it.isNotBlank() }
                 ?: msg?.optString("reason", "")?.takeIf { it.isNotBlank() }
-                ?: frame.opt("msg")?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+                ?: msg?.optString("error", "")?.takeIf { it.isNotBlank() }
+                ?: msg?.optString("text", "")?.takeIf { it.isNotBlank() }
+                ?: errorsFirst
+                ?: frame.opt("msg")?.toString()?.takeIf { it.isNotBlank() && it != "null" && it != "false" }
                 ?: "IQ Option ปฏิเสธคำสั่ง Practice (status=$statusCode)"
             return IqOptionOrderAck(
                 brokerOrderId = "",
@@ -1204,7 +1246,8 @@ class IqOptionDirectClient(
         direction: String,
         amount: Double,
         expirySeconds: Int,
-        fallbackEntryPrice: Double
+        fallbackEntryPrice: Double,
+        preferDigital: Boolean = false
     ): Result<IqOptionOrderAck> = runCatching {
         val balId = practiceBalanceId
         if (!isConnected || balId == null || balId <= 0L) {
@@ -1219,16 +1262,43 @@ class IqOptionDirectClient(
             )
         }
 
+        if (preferDigital) {
+            val preferredDigitalAck = runCatching {
+                tryPlaceDigitalOption(
+                    balId = balId,
+                    instrument = instrument,
+                    direction = direction,
+                    amount = amount,
+                    expirySeconds = expirySeconds,
+                    fallbackEntryPrice = fallbackEntryPrice
+                )
+            }.getOrNull()
+            if (preferredDigitalAck != null && preferredDigitalAck.accepted) {
+                activeIdCache[instrument] = preferredDigitalAck.activeId
+                activeLabelCache[instrument] = preferredDigitalAck.activeLabel
+                refreshPracticeBalance()
+                return@runCatching preferredDigitalAck
+            }
+            if (preferredDigitalAck != null &&
+                IqOptionProtocolCodec.isTerminalAccountOrStakeError(preferredDigitalAck.rejectedReason)
+            ) {
+                return@runCatching preferredDigitalAck
+            }
+        }
+
         val spec = SUPPORTED_INSTRUMENTS.firstOrNull { it.symbol == instrument } ?: SUPPORTED_INSTRUMENTS.first()
         val defaultProfit = (spec.payoutRate * 100.0).roundToInt()
 
         var snap = runCatching { ensureInitializationData(force = false) }.getOrNull()
-        val triedKeys = HashSet<Pair<Int, Int>>()
+        val cachedId = activeIdCache[instrument]?.takeIf { aid ->
+            snap == null || snap.candidates.any { it.activeId == aid && it.isTradableNow }
+        }
+        val triedKeys = HashSet<Triple<Int, Int, Int>>()
         var targets = IqOptionProtocolCodec.resolveTradableTargets(
             instrument = instrument,
             expirySeconds = expirySeconds,
             initSnapshot = snap,
-            cachedActiveId = activeIdCache[instrument],
+            cachedActiveId = cachedId,
             fallbackProfitPercent = defaultProfit
         )
 
@@ -1238,10 +1308,10 @@ class IqOptionDirectClient(
         while (idx < targets.size) {
             val target = targets[idx]
             idx++
-            val key = target.activeId to target.optionTypeId
+            val key = Triple(target.activeId, target.optionTypeId, target.profitPercent)
             if (!triedKeys.add(key)) continue
 
-            val effectiveExpirySec = if (target.optionTypeId == 1) max(expirySeconds, 360) else min(expirySeconds, 300)
+            val effectiveExpirySec = if (target.optionTypeId == 1) max(expirySeconds, 360) else min(max(expirySeconds, 60), 300)
             val nowSec = serverNowEpochSec()
             val (expiredSec, optionTypeId) = IqOptionProtocolCodec.computeExpirationTimestamp(nowSec, effectiveExpirySec)
             val body = IqOptionProtocolCodec.buildOpenOptionBody(
@@ -1277,8 +1347,11 @@ class IqOptionDirectClient(
                 )
             }
 
+            if (activeIdCache[instrument] == target.activeId) {
+                activeIdCache.remove(instrument)
+            }
             lastRejectedAck = ack.copy(activeLabel = targetLabel)
-            if (!IqOptionProtocolCodec.isRetryableAvailabilityError(ack.rejectedReason)) {
+            if (IqOptionProtocolCodec.isTerminalAccountOrStakeError(ack.rejectedReason)) {
                 return@runCatching lastRejectedAck
             }
 
@@ -1302,16 +1375,20 @@ class IqOptionDirectClient(
         }
 
         // Classic Turbo/Binary unavailable right now -> probe IQ Option Digital Options fallback
-        val digitalAck = runCatching {
-            tryPlaceDigitalOption(
-                balId = balId,
-                instrument = instrument,
-                direction = direction,
-                amount = amount,
-                expirySeconds = expirySeconds,
-                fallbackEntryPrice = fallbackEntryPrice
-            )
-        }.getOrNull()
+        val digitalAck = if (!preferDigital) {
+            runCatching {
+                tryPlaceDigitalOption(
+                    balId = balId,
+                    instrument = instrument,
+                    direction = direction,
+                    amount = amount,
+                    expirySeconds = expirySeconds,
+                    fallbackEntryPrice = fallbackEntryPrice
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
 
         if (digitalAck != null && digitalAck.accepted) {
             activeIdCache[instrument] = digitalAck.activeId
@@ -1410,7 +1487,7 @@ class IqOptionDirectClient(
                 .put("instrument_index", picked.instrumentIndex)
 
             var lastDigitalError: String? = null
-            for (ver in listOf("1.0", "2.0")) {
+            for (ver in listOf("2.0", "1.0")) {
                 val placeResp = sendMessage("digital-options.place-digital-option", placeBody, version = ver, timeoutMs = 8_000L)
                 val statusCode = placeResp.optInt("status", 0)
                 val msgObj = placeResp.optJSONObject("msg")
@@ -1436,9 +1513,10 @@ class IqOptionDirectClient(
                 }
                 lastDigitalError = msgObj?.optString("message", "")?.takeIf { it.isNotBlank() }
                     ?: msgObj?.optString("reason", "")?.takeIf { it.isNotBlank() }
+                    ?: msgObj?.optString("error", "")?.takeIf { it.isNotBlank() }
                     ?: rawMsgVal?.toString()?.takeIf { it.isNotBlank() && it != "null" && it != "false" }
             }
-            if (!lastDigitalError.isNullOrBlank() && !IqOptionProtocolCodec.isRetryableAvailabilityError(lastDigitalError)) {
+            if (!lastDigitalError.isNullOrBlank() && IqOptionProtocolCodec.isTerminalAccountOrStakeError(lastDigitalError)) {
                 return IqOptionOrderAck(
                     brokerOrderId = "",
                     entryPrice = fallbackEntryPrice,

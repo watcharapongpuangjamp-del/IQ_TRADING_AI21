@@ -212,6 +212,27 @@ class LocalTradingRepository(
         )
     }
 
+    suspend fun cancelStaleOpenTrades(
+        userId: String,
+        activeTradeIds: Set<String>,
+        staleBeforeMillis: Long
+    ): Result<Int> = runLocalWrite {
+        val openTrades = tradingDao.getOpenTradesOnce(userId)
+        var cleared = 0
+        for (row in openTrades) {
+            if (row.tradeId !in activeTradeIds && row.createdAtMillis < staleBeforeMillis) {
+                tradingDao.updateTradeSettlement(
+                    tradeId = row.tradeId,
+                    exitPrice = row.entryPrice,
+                    status = TradeStatus.CANCELLED.name,
+                    pnl = 0.0
+                )
+                cleared++
+            }
+        }
+        cleared
+    }
+
     suspend fun upsertDailySummary(summary: DailyPnLSummary): Result<Unit> = runLocalWrite {
         val now = System.currentTimeMillis()
         val uid = summary.userId.ifBlank { "local_trader" }
@@ -311,7 +332,7 @@ class LocalTradingRepository(
                 instrument = instrument.trim().take(20).ifBlank { "EUR/USD" },
                 timeframe = Timeframe.fromCode(timeframe).code,
                 tradeAmount = tradeAmount.coerceIn(1.0, 100_000.0),
-                expirySeconds = expirySeconds.coerceIn(60, 3600),
+                expirySeconds = expirySeconds.coerceIn(30, 3600),
                 rsiPeriod = rsiPeriod.coerceIn(2, 50),
                 rsiOversold = rsiOversold.coerceIn(5, 45),
                 rsiOverbought = rsiOverbought.coerceIn(55, 95),

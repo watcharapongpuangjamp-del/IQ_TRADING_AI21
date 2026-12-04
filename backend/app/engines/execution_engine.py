@@ -453,8 +453,8 @@ class TradeExecutionEngine:
         _snapshot = TechnicalAnalysisEngine.analyze(candles, strategy)
 
         # Stage 5: Strategy Validation
-        if request.expiry_seconds < 60 or request.expiry_seconds > 3600:
-            raise ExecutionValidationError("Expiry duration outside strategy bounds (60s - 3600s).")
+        if request.expiry_seconds < 30 or request.expiry_seconds > 3600:
+            raise ExecutionValidationError("Expiry duration outside strategy bounds (30s - 3600s).")
 
         # Stage 6: Independent Risk Validation (never overridden by AI)
         open_exposure = float(
