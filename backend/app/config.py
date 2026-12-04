@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     api_bearer_token: str = ""
     allowed_origins: str = ""
     model_artifacts_dir: str = "artifacts/models"
+    hybrid_paper_database_path: str = "./data/hybrid_paper_trades.sqlite3"
     broker_adapter: str = "simulation"
     broker_base_url: str = ""
     broker_api_token: str = ""
