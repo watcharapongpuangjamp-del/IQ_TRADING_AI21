@@ -141,3 +141,20 @@ The trainer does not yet convert its win-probability output into a CALL/PUT sign
 does it automatically replace the model used by `ModelInferenceService`. This separation
 is intentional until calibration, directional selection, temporal validation and
 paper-trading acceptance are implemented.
+
+
+## Probability calibration and directional inference
+
+`PlattCalibrator` fits a one-dimensional logistic calibration transform from held-out
+raw probabilities and verified binary outcomes. Calibration requires both classes and a
+minimum sample count. Fit it on a chronological calibration slice that was not used to
+train the base model; do not fit calibration parameters on the final untouched test slice.
+
+`DirectionalInferenceService` evaluates the same market feature snapshot twice, once
+conditioned on CALL and once on PUT. It applies the fitted calibration, computes expected
+value as `p_win * payout - (1 - p_win)`, and emits CALL/PUT only when the probability gap
+and minimum expected-value gates both pass. Otherwise it emits HOLD. Payout is a configured
+return ratio (for example 0.80 means 80% net return on a winning stake), not a broker quote.
+This remains an experimental inference component: calibration quality, payout freshness,
+and out-of-sample performance must be measured before any paper-trading acceptance.
+It returns an `AISignal` only and has no broker/order dependency.
