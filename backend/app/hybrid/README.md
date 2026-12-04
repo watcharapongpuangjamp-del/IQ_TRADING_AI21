@@ -13,37 +13,51 @@ and `iq-core==1.0.11`.
 - No upstream API package source is copied into this repository.
 - Capability declarations and source inspection are not proof of live compatibility.
 
+## iq-core read-only adapter
+
+- Authenticates through `AuthService.login()`, explicitly selects `AccountType.PRACTICE`,
+  and verifies active account type and finite balance.
+- Instantiates `CandleService(websocket)` and `InstrumentService(websocket)`.
+- `get_assets()` returns normalized `Asset` values.
+- `get_candles()` maps supported timeframe labels to seconds and returns normalized
+  `Candle` values. Limit is bounded to 1..1000.
+- Candle timestamps from iq-core may be naive host-local datetimes. The adapter
+  accepts an explicit `naive_candle_timezone`; default UTC is appropriate only when
+  the backend host is configured to UTC.
+- The adapter exposes read-only assets, candles and balance. It has no order methods.
+
+## Market-data health monitor
+
+`MarketDataHealthMonitor` classifies observations as:
+`CONNECTION_LOST`, `API_ERROR`, `NO_DATA`, `STALE_DATA`, or `DATA_AVAILABLE`.
+It rejects naive and future candle timestamps. It does not fabricate or repair data.
+The default stale threshold is 120 seconds and is configurable.
+
+Important: the upstream iq-core CandleService can catch exceptions and return an
+empty list. In that case the monitor can only report `NO_DATA` unless the adapter
+also receives an explicit error signal. An empty list is not proof that the market
+is closed or that the API call succeeded.
+
 ## Five-package assessment
 
 | Package | Source evidence | Decision |
 |---|---|---|
 | iqair 1.0.0 | IQ Option Python client, account mode, balance, asset metadata, candles, trades and position state | Primary candidate; existing backend wrapper retained |
 | iq-core 1.0.11 | Async IQ Option auth/account, InstrumentService, CandleService, binary/digital/blitz/forex services | Secondary candidate; PRACTICE verification and read-only market data adapter implemented |
-| ejtraderiq-js | JavaScript IQ Option wrapper with account selection, candles and trade methods | Separate Node.js process only; not imported into Python |
-| iqoptionapi | Older synchronous/threaded IQ Option client with polling and broad exception handling | Legacy reference/fallback only; needs protocol and concurrency validation |
+| ejtraderiq-js | JavaScript IQ Option wrapper with account selection, candles and trade methods | Separate Node.js process only |
+| iqoptionapi | Older synchronous/threaded IQ Option client with polling and broad exception handling | Legacy reference/fallback only |
 | BinaryOptionsTools-v2 | Supplied README marks IQ Option as roadmap; primary support is PocketOption | Excluded from IQ Option adapters |
 
-## iq-core adapter
+## Validation status
 
-- Authenticates through `AuthService.login()`.
-- Explicitly selects `AccountType.PRACTICE` and verifies active account type and balance.
-- Instantiates `CandleService(websocket)` and `InstrumentService(websocket)`; these are not Profile-owned services.
-- `get_assets()` fetches the instrument catalogue and returns normalized `Asset` objects.
-- `get_candles()` maps supported timeframe labels to seconds and returns normalized `Candle` objects.
-- Candle limit is bounded to 1..1000; unsupported timeframe labels fail closed.
-- iq-core constructs candle datetimes with `datetime.fromtimestamp()`, yielding naive host-local datetimes. Adapter therefore accepts an explicit `naive_candle_timezone` (defaults to UTC for UTC-hosted backend deployments). Configure it to the actual host timezone if the process is not UTC.
-
-## Remaining limitations
-
-- CandleService in iq-core catches exceptions and returns an empty list in several failure cases. Empty data therefore cannot always distinguish “no candles” from upstream failure; do not interpret it as a successful market-data response without telemetry.
-- The iq-core adapter currently exposes read-only assets, candles and balance. No order submission or settlement methods are wired into UnifiedBroker.
-- No live broker test or GitHub Actions result is claimed by this change.
-- Order state reconciliation must preserve the difference between not-found, transport failure, and unknown status before any retry logic is enabled.
+Adapter and health-monitor tests are mocked tests. They do not authenticate to IQ Option,
+prove current broker protocol compatibility, or place Practice orders. No live execution
+or settlement test is claimed. GitHub Actions must run these tests before the milestone
+is considered verified.
 
 ## Next gates
 
-1. Add adapter-level tests with mocked AuthService, CandleService and InstrumentService.
-2. Preserve upstream candle errors distinctly from empty results where the library permits.
+1. Run backend unit tests in the repository's supported environment.
+2. Add explicit telemetry for CandleService empty-result ambiguity.
 3. Normalize payout metadata and validate instrument tradability.
 4. Implement idempotent order submission and reconciliation only after read-only tests pass.
-5. Run unit tests and Practice read-only integration tests before enabling any Practice order route.
