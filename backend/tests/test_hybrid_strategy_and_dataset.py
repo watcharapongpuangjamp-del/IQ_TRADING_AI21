@@ -100,3 +100,24 @@ def test_dataset_rejects_mismatched_context_and_duplicate_label(tmp_path):
         pass
     else:
         raise AssertionError("Outcome must be immutable after first label")
+
+
+
+def test_ensemble_applies_adaptive_strategy_weights():
+    result = EnsembleEngine(minimum_agreement=0.6).combine((
+        StrategyVote("strong", SignalAction.CALL, 0.7, "up"),
+        StrategyVote("weak", SignalAction.PUT, 0.8, "down"),
+    ), strategy_weights={"strong": 2.0, "weak": 0.5})
+    assert result.action == SignalAction.CALL
+    assert result.agreement > 0.7
+
+
+def test_ensemble_rejects_invalid_adaptive_weights():
+    try:
+        EnsembleEngine().combine((
+            StrategyVote("a", SignalAction.CALL, 0.8, "up"),
+        ), strategy_weights={"a": 0.0})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Zero strategy weight must fail")
