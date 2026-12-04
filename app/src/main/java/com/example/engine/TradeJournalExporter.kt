@@ -1,5 +1,6 @@
 package com.example.engine
 
+import com.example.model.ExecutionSource
 import com.example.model.TradeRecord
 import com.example.model.TradeStatus
 import java.text.SimpleDateFormat
@@ -13,14 +14,18 @@ object TradeJournalExporter {
     const val FILTER_WON = "WON"
     const val FILTER_LOST = "LOST"
     const val FILTER_OPEN = "OPEN"
+    const val FILTER_AUTO = "AUTO_PRACTICE"
+    const val FILTER_MANUAL = "MANUAL"
 
     fun filterTrades(
         trades: List<TradeRecord>,
         query: String,
-        statusFilter: String
+        statusFilter: String,
+        originFilter: String = FILTER_ALL
     ): List<TradeRecord> {
         val cleanQuery = query.trim().lowercase(Locale.US)
         val normalizedStatus = statusFilter.trim().uppercase(Locale.US)
+        val normalizedOrigin = originFilter.trim().uppercase(Locale.US)
 
         return trades.filter { trade ->
             val st = TradeStatus.safeValueOf(trade.status)
@@ -33,12 +38,23 @@ object TradeJournalExporter {
             }
             if (!statusMatches) return@filter false
 
+            val execSource = ExecutionSource.safeValueOf(trade.executionSource)
+            val originMatches = when (normalizedOrigin) {
+                "", FILTER_ALL -> true
+                FILTER_AUTO -> execSource == ExecutionSource.AUTO_PRACTICE
+                FILTER_MANUAL -> execSource == ExecutionSource.MANUAL
+                "CLI" -> execSource == ExecutionSource.CLI
+                else -> execSource.name == normalizedOrigin
+            }
+            if (!originMatches) return@filter false
+
             if (cleanQuery.isEmpty()) return@filter true
 
             trade.instrument.lowercase(Locale.US).contains(cleanQuery) ||
                 trade.strategyName.lowercase(Locale.US).contains(cleanQuery) ||
                 trade.marketRegime.lowercase(Locale.US).contains(cleanQuery) ||
                 trade.mode.lowercase(Locale.US).contains(cleanQuery) ||
+                trade.executionSource.lowercase(Locale.US).contains(cleanQuery) ||
                 trade.direction.lowercase(Locale.US).contains(cleanQuery) ||
                 trade.status.lowercase(Locale.US).contains(cleanQuery) ||
                 trade.explanation.lowercase(Locale.US).contains(cleanQuery)
@@ -63,7 +79,8 @@ object TradeJournalExporter {
             "confidence_score",
             "calibrated_probability",
             "created_at_iso",
-            "explanation"
+            "explanation",
+            "execution_source"
         ).joinToString(",")
 
         val sb = StringBuilder(header).append('\n')
@@ -85,7 +102,8 @@ object TradeJournalExporter {
                 trade.confidenceScore.toString(),
                 String.format(Locale.US, "%.4f", trade.calibratedProbability),
                 csvCell(formatUtcIso(trade.createdAtMillis)),
-                csvCell(trade.explanation)
+                csvCell(trade.explanation),
+                csvCell(ExecutionSource.safeValueOf(trade.executionSource).name)
             ).joinToString(",")
             sb.append(row).append('\n')
         }
@@ -114,6 +132,7 @@ object TradeJournalExporter {
             sb.append("      \"timeframe\": \"").append(jsonEscape(t.timeframe)).append("\",\n")
             sb.append("      \"direction\": \"").append(jsonEscape(t.direction)).append("\",\n")
             sb.append("      \"mode\": \"").append(jsonEscape(t.mode)).append("\",\n")
+            sb.append("      \"execution_source\": \"").append(jsonEscape(ExecutionSource.safeValueOf(t.executionSource).name)).append("\",\n")
             sb.append("      \"status\": \"").append(jsonEscape(t.status)).append("\",\n")
             sb.append("      \"amount\": ").append(String.format(Locale.US, "%.2f", t.amount)).append(",\n")
             sb.append("      \"payout_rate\": ").append(String.format(Locale.US, "%.4f", t.payoutRate)).append(",\n")

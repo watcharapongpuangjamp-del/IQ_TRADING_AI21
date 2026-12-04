@@ -11,6 +11,7 @@ import com.example.data.local.TradingDatabase
 import com.example.model.Candle
 import com.example.model.DailyPnLSummary
 import com.example.model.ExecutionMode
+import com.example.model.ExecutionSource
 import com.example.model.LocalDatabaseStats
 import com.example.model.RiskPolicy
 import com.example.model.StrategyConfig
@@ -192,7 +193,8 @@ class LocalTradingRepository(
                 calibratedProbability = trade.calibratedProbability.coerceIn(0.0, 1.0),
                 explanation = trade.explanation.take(500),
                 createdAtMillis = if (trade.createdAtMillis > 0L) trade.createdAtMillis else now,
-                syncedToCloud = true
+                syncedToCloud = true,
+                executionSource = ExecutionSource.safeValueOf(trade.executionSource).name
             )
         )
         tradeId
@@ -403,7 +405,8 @@ class LocalTradingRepository(
             calibratedProbability = calibratedProbability,
             explanation = explanation,
             createdAtMillis = createdAtMillis,
-            updatedAtMillis = createdAtMillis
+            updatedAtMillis = createdAtMillis,
+            executionSource = ExecutionSource.safeValueOf(executionSource).name
         )
 
         internal fun LocalDailySummaryEntity.toDomain(): DailyPnLSummary = DailyPnLSummary(

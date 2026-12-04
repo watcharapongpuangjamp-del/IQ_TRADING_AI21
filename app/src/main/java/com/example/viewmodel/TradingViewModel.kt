@@ -38,6 +38,7 @@ import com.example.model.DataQualitySummary
 import com.example.model.DiagnosticCheckStatus
 import com.example.model.DriftStatus
 import com.example.model.ExecutionMode
+import com.example.model.ExecutionSource
 import com.example.model.ExecutionStage
 import com.example.model.IntegrationSettings
 import com.example.model.LiveReadinessReport
@@ -268,10 +269,13 @@ class TradingViewModel(
     private val _analyticsModeFilter = MutableStateFlow("SIMULATION")
     val analyticsModeFilter: StateFlow<String> = _analyticsModeFilter.asStateFlow()
 
+    private val _analyticsOriginFilter = MutableStateFlow("ALL")
+    val analyticsOriginFilter: StateFlow<String> = _analyticsOriginFilter.asStateFlow()
+
     val performanceReport: StateFlow<PerformanceAnalyticsReport> =
-        combine(tradesState, _analyticsModeFilter) { state, filter ->
+        combine(tradesState, _analyticsModeFilter, _analyticsOriginFilter) { state, modeFilter, originFilter ->
             val settledOrAll = (state as? LocalUiState.Success)?.data.orEmpty()
-            PerformanceAnalyticsEngine.buildReport(settledOrAll, filter)
+            PerformanceAnalyticsEngine.buildReport(settledOrAll, modeFilter, originFilter)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), PerformanceAnalyticsReport())
 
     private val _backtestReport = MutableStateFlow<BacktestReport?>(null)
@@ -1203,18 +1207,29 @@ class TradingViewModel(
 
     // --- Execution Lifecycle ---
 
-    fun executeManualOrder(requestedDirection: TradeDirection? = null, stakeOverride: Double? = null) {
+    fun executeManualOrder(
+        requestedDirection: TradeDirection? = null,
+        stakeOverride: Double? = null,
+        executionSourceOverride: ExecutionSource? = null
+    ) {
         viewModelScope.launch {
-            runTradePipeline(forcedDirection = requestedDirection, isAuto = false, stakeOverride = stakeOverride)
+            runTradePipeline(
+                forcedDirection = requestedDirection,
+                isAuto = false,
+                stakeOverride = stakeOverride,
+                executionSourceOverride = executionSourceOverride
+            )
         }
     }
 
     private suspend fun runTradePipeline(
         forcedDirection: TradeDirection?,
         isAuto: Boolean,
-        stakeOverride: Double? = null
+        stakeOverride: Double? = null,
+        executionSourceOverride: ExecutionSource? = null
     ) {
         if (_terminalState.value.isOrderInFlight) return
+        val execSource = executionSourceOverride ?: if (isAuto) ExecutionSource.AUTO_PRACTICE else ExecutionSource.MANUAL
         _terminalState.update { it.copy(isOrderInFlight = true, executionStage = ExecutionStage.MARKET_DATA) }
 
         try {
@@ -1415,7 +1430,8 @@ class TradingViewModel(
                     marketRegime = snapshot.regime.name,
                     confidenceScore = currentSignal.confidenceScore,
                     calibratedProbability = currentSignal.calibratedProbability,
-                    explanation = "${currentSignal.explanation} [IQ Practice #${ack.brokerOrderId} | $routedLabel | Model: $modelTag]"
+                    explanation = "${currentSignal.explanation} [IQ Practice #${ack.brokerOrderId} | $routedLabel | Model: $modelTag]",
+                    executionSource = execSource.name
                 )
                 localRepository.createTrade(pendingIqTrade)
 
@@ -1469,7 +1485,8 @@ class TradingViewModel(
                         amount = strategy.tradeAmount,
                         expiry_seconds = strategy.expirySeconds,
                         mode = mode.name,
-                        idempotency_key = UUID.randomUUID().toString()
+                        idempotency_key = UUID.randomUUID().toString(),
+                        execution_source = execSource.name
                     )
                 )
                 if (remoteSubmit.isFailure) {
@@ -1509,7 +1526,8 @@ class TradingViewModel(
                         marketRegime = snapshot.regime.name,
                         confidenceScore = currentSignal.confidenceScore,
                         calibratedProbability = currentSignal.calibratedProbability,
-                        explanation = "${currentSignal.explanation} [Corr: ${dto.correlation_id} | State: ${lifecycle.name}]"
+                        explanation = "${currentSignal.explanation} [Corr: ${dto.correlation_id} | State: ${lifecycle.name}]",
+                        executionSource = execSource.name
                     )
                     localRepository.createTrade(openTrade)
                     refreshBackendExecutionState(settings.backendBaseUrl, backendToken)
@@ -1553,7 +1571,8 @@ class TradingViewModel(
                     marketRegime = snapshot.regime.name,
                     confidenceScore = currentSignal.confidenceScore,
                     calibratedProbability = currentSignal.calibratedProbability,
-                    explanation = "${currentSignal.explanation} [Model: $modelTag | Corr: ${dto.correlation_id}]"
+                    explanation = "${currentSignal.explanation} [Model: $modelTag | Corr: ${dto.correlation_id}]",
+                    executionSource = execSource.name
                 )
                 localRepository.createTrade(settledTrade)
 
@@ -1599,7 +1618,8 @@ class TradingViewModel(
                 marketRegime = snapshot.regime.name,
                 confidenceScore = currentSignal.confidenceScore,
                 calibratedProbability = currentSignal.calibratedProbability,
-                explanation = "${currentSignal.explanation} [Model: $modelTag]"
+                explanation = "${currentSignal.explanation} [Model: $modelTag]",
+                executionSource = execSource.name
             )
             localRepository.createTrade(pendingTrade)
 
@@ -2246,9 +2266,21 @@ class TradingViewModel(
         viewModelScope.launch {
             val baseUrl = integrationSettings.value.backendBaseUrl
             if (_backendHealth.value.connected && backendClient.isValidHttpUrl(baseUrl)) {
-                backendClient.fetchTradingPerformance(baseUrl, credentialVault.getBackendToken(), mode)
+                backendClient.fetchTradingPerformance(
+                    baseUrl,
+                    credentialVault.getBackendToken(),
+                    mode,
+                    _analyticsOriginFilter.value
+                )
             }
         }
+    }
+
+    fun setAnalyticsOriginFilter(origin: String) {
+        val normalized = origin.trim().uppercase().let {
+            if (it in setOf("ALL", "AUTO_PRACTICE", "MANUAL", "CLI")) it else "ALL"
+        }
+        _analyticsOriginFilter.value = normalized
     }
 
     fun runWalkForwardBacktest(
@@ -3526,7 +3558,11 @@ class TradingViewModel(
                         TerminalCommandStatus.SUCCESS,
                         listOf("ส่งคำสั่ง $dirLabel สำหรับ ${term.selectedInstrument} ($${format2(targetAmount)}) เข้า 11-Stage Execution Pipeline (SIM/Practice)")
                     )
-                    executeManualOrder(requestedDirection = parsed.direction, stakeOverride = parsed.amountOverride)
+                    executeManualOrder(
+                        requestedDirection = parsed.direction,
+                        stakeOverride = parsed.amountOverride,
+                        executionSourceOverride = ExecutionSource.CLI
+                    )
                 }
 
                 is ParsedTerminalCommand.SetStake -> {

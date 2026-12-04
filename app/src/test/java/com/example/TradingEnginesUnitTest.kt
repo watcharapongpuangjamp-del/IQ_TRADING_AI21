@@ -9,6 +9,8 @@ import com.example.model.ExecutionMode
 import com.example.model.RiskPolicy
 import com.example.model.StrategyConfig
 import com.example.model.TradeDirection
+import com.example.model.TradeRecord
+import com.example.model.TradeStatus
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1622,6 +1624,120 @@ class TradingEnginesUnitTest {
         val loaded = repo.observeRiskPolicy("u_dd").first()
         assertEquals(180.0, loaded?.maxDailyLoss ?: 0.0, 1e-6)
         assertEquals(260.0, loaded?.maxDrawdown ?: 0.0, 1e-6)
+    }
+
+    @Test
+    fun autoTradeTelemetry_isolatesPracticeAutoFromManualAndLive_andTracksRegimeStats() = kotlinx.coroutines.runBlocking {
+        val trades = listOf(
+            TradeRecord(
+                id = "t1",
+                instrument = "EUR/USD",
+                timeframe = "1m",
+                direction = "CALL",
+                mode = ExecutionMode.SIMULATION.name,
+                amount = 25.0,
+                status = TradeStatus.WON.name,
+                pnl = 21.25,
+                strategyName = "EMA Trend Following",
+                marketRegime = "STRONG_TREND",
+                createdAtMillis = 1000L,
+                executionSource = com.example.model.ExecutionSource.AUTO_PRACTICE.name
+            ),
+            TradeRecord(
+                id = "t2",
+                instrument = "EUR/USD",
+                timeframe = "1m",
+                direction = "CALL",
+                mode = ExecutionMode.SIMULATION.name,
+                amount = 25.0,
+                status = TradeStatus.WON.name,
+                pnl = 21.25,
+                strategyName = "EMA Trend Following",
+                marketRegime = "STRONG_TREND",
+                createdAtMillis = 2000L,
+                executionSource = com.example.model.ExecutionSource.AUTO_PRACTICE.name
+            ),
+            TradeRecord(
+                id = "t3",
+                instrument = "GBP/USD",
+                timeframe = "5m",
+                direction = "PUT",
+                mode = ExecutionMode.SIMULATION.name,
+                amount = 25.0,
+                status = TradeStatus.LOST.name,
+                pnl = -25.0,
+                strategyName = "RSI Reversal",
+                marketRegime = "SIDEWAYS",
+                createdAtMillis = 3000L,
+                executionSource = com.example.model.ExecutionSource.AUTO_PRACTICE.name
+            ),
+            TradeRecord(
+                id = "t4",
+                instrument = "USD/JPY",
+                timeframe = "1m",
+                direction = "CALL",
+                mode = ExecutionMode.SIMULATION.name,
+                amount = 25.0,
+                status = TradeStatus.LOST.name,
+                pnl = -25.0,
+                strategyName = "Manual Scalp",
+                marketRegime = "HIGH_VOLATILITY",
+                createdAtMillis = 4000L,
+                executionSource = com.example.model.ExecutionSource.MANUAL.name
+            ),
+            TradeRecord(
+                id = "t5",
+                instrument = "XAU/USD",
+                timeframe = "15m",
+                direction = "CALL",
+                mode = ExecutionMode.LIVE.name,
+                amount = 100.0,
+                status = TradeStatus.WON.name,
+                pnl = 85.0,
+                strategyName = "Breakout",
+                marketRegime = "BREAKOUT",
+                createdAtMillis = 5000L,
+                executionSource = com.example.model.ExecutionSource.AUTO_PRACTICE.name
+            )
+        )
+
+        val simAutoReport = com.example.engine.PerformanceAnalyticsEngine.buildReport(
+            trades = trades,
+            modeFilter = "SIMULATION",
+            originFilter = "AUTO_PRACTICE"
+        )
+        // LIVE trade t5 must NEVER pollute Practice Auto-Trade telemetry
+        assertEquals(3, simAutoReport.autoTradeSummary.totalTrades)
+        assertEquals(2, simAutoReport.autoTradeSummary.wins)
+        assertEquals(1, simAutoReport.autoTradeSummary.losses)
+        assertEquals(17.50, simAutoReport.autoTradeSummary.netPnl, 1e-6)
+        assertEquals(1, simAutoReport.manualTradeSummary.totalTrades)
+        assertEquals(3, simAutoReport.activeSummary.totalTrades)
+        assertEquals(2, simAutoReport.autoByRegime.size)
+        assertEquals("STRONG_TREND", simAutoReport.bestAutoRegime?.label)
+        assertEquals("SIDEWAYS", simAutoReport.worstAutoRegime?.label)
+
+        // TradeJournalExporter origin filtering & CSV/JSON schema
+        val autoJournal = com.example.engine.TradeJournalExporter.filterTrades(
+            trades = trades,
+            query = "",
+            statusFilter = com.example.engine.TradeJournalExporter.FILTER_ALL,
+            originFilter = com.example.engine.TradeJournalExporter.FILTER_AUTO
+        )
+        assertEquals(4, autoJournal.size)
+        val csv = com.example.engine.TradeJournalExporter.toCsv(autoJournal)
+        assertTrue(csv.contains("execution_source"))
+        assertTrue(csv.contains("AUTO_PRACTICE"))
+        val json = com.example.engine.TradeJournalExporter.toJson(autoJournal)
+        assertTrue(json.contains("\"execution_source\": \"AUTO_PRACTICE\""))
+
+        // Repository persistence round-trip for executionSource
+        val repo = com.example.data.repository.LocalTradingRepository(InMemoryTradingDao())
+        val saveRes = repo.createTrade(trades.first().copy(userId = "u_origin"))
+        assertTrue(saveRes.isSuccess)
+        val loaded = repo.observeTrades("u_origin").first()
+        assertEquals(1, loaded.size)
+        assertEquals(com.example.model.ExecutionSource.AUTO_PRACTICE.name, loaded.first().executionSource)
     }
 }
 

@@ -61,6 +61,7 @@ import com.example.model.DriftStatus
 import com.example.model.ExecutionMode
 import com.example.model.ExecutionStage
 import com.example.model.MlModelOrigin
+import com.example.model.PerformanceAnalyticsReport
 import com.example.model.RiskPolicy
 import com.example.model.SUPPORTED_INSTRUMENTS
 import com.example.model.SelectableMlModel
@@ -73,6 +74,7 @@ import com.example.model.UserProfile
 import com.example.ui.components.CandlestickChartPanel
 import com.example.ui.components.MultiTimeframeIntelligenceCard
 import com.example.ui.components.SimulatorReplayBarCard
+import com.example.ui.components.TerminalAutoTradeTelemetryCard
 import com.example.ui.components.TerminalCommandConsoleCard
 import com.example.ui.components.TerminalRiskSettingsCard
 import com.example.ui.theme.LocalTradingColors
@@ -103,6 +105,8 @@ fun TerminalScreen(
     onSelectMlModel: (String) -> Unit = {},
     onExecuteTerminalCommand: (String) -> Unit = {},
     onClearTerminalConsole: () -> Unit = {},
+    performanceReport: PerformanceAnalyticsReport = PerformanceAnalyticsReport(),
+    onOpenAutoTradeAnalytics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
@@ -1063,6 +1067,15 @@ fun TerminalScreen(
                 riskPolicy = riskPolicy,
                 autoTradeGuard = terminalState.autoTradeGuard,
                 onSaveRiskPolicy = onSaveRiskPolicy
+            )
+        }
+
+        // 5c. Practice Auto-Trade & Market Regime Telemetry Card
+        item {
+            TerminalAutoTradeTelemetryCard(
+                report = performanceReport,
+                currentRegime = terminalState.signalAnalysis?.regime ?: terminalState.technicalSnapshot?.regime,
+                onOpenAutoTradeAnalytics = onOpenAutoTradeAnalytics
             )
         }
 

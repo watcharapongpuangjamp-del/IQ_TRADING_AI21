@@ -205,7 +205,8 @@ interface FastApiTradingApi {
     @GET("api/v1/trading/performance")
     suspend fun getTradingPerformance(
         @Header("Authorization") authHeader: String?,
-        @Query("mode") mode: String = "SIMULATION"
+        @Query("mode") mode: String = "SIMULATION",
+        @Query("origin") origin: String = "ALL"
     ): Response<TradingPerformanceResponseDto>
 
     @POST("api/v1/backtest/run")
@@ -933,9 +934,10 @@ class BackendConnectorClient {
     suspend fun fetchTradingPerformance(
         baseUrl: String,
         bearerToken: String?,
-        mode: String = "SIMULATION"
+        mode: String = "SIMULATION",
+        origin: String = "ALL"
     ): Result<PerformanceAnalyticsReport> = safeCall {
-        val response = buildApi(baseUrl).getTradingPerformance(buildAuthHeader(baseUrl, bearerToken), mode)
+        val response = buildApi(baseUrl).getTradingPerformance(buildAuthHeader(baseUrl, bearerToken), mode, origin)
         if (response.isSuccessful && response.body() != null) {
             response.body()!!.toDomain()
         } else {

@@ -530,6 +530,7 @@ class TestPurePythonEngines(unittest.TestCase):
                 instrument: str,
                 timeframe: str,
                 created_at: int,
+                execution_source: str = "MANUAL",
             ):
                 self.mode = mode
                 self.status = status
@@ -540,19 +541,25 @@ class TestPurePythonEngines(unittest.TestCase):
                 self.instrument = instrument
                 self.timeframe = timeframe
                 self.created_at = created_at
+                self.execution_source = execution_source
 
         orders = [
-            FakeOrder("SIMULATION", "WON", 21.25, 25.0, "EMA Trend Following", "STRONG_TREND", "EUR/USD", "1m", 1),
-            FakeOrder("SIMULATION", "WON", 21.25, 25.0, "EMA Trend Following", "STRONG_TREND", "EUR/USD", "1m", 2),
-            FakeOrder("SIMULATION", "LOST", -25.0, 25.0, "RSI Reversal", "SIDEWAYS", "GBP/USD", "5m", 3),
-            FakeOrder("SIMULATION", "PENDING", 0.0, 25.0, "RSI Reversal", "SIDEWAYS", "GBP/USD", "5m", 4),
-            FakeOrder("LIVE", "LOST", -10.0, 10.0, "MACD Momentum", "BREAKOUT", "USD/JPY", "15m", 5),
+            FakeOrder("SIMULATION", "WON", 21.25, 25.0, "EMA Trend Following", "STRONG_TREND", "EUR/USD", "1m", 1, "AUTO_PRACTICE"),
+            FakeOrder("SIMULATION", "WON", 21.25, 25.0, "EMA Trend Following", "STRONG_TREND", "EUR/USD", "1m", 2, "AUTO_PRACTICE"),
+            FakeOrder("SIMULATION", "LOST", -25.0, 25.0, "RSI Reversal", "SIDEWAYS", "GBP/USD", "5m", 3, "MANUAL"),
+            FakeOrder("SIMULATION", "PENDING", 0.0, 25.0, "RSI Reversal", "SIDEWAYS", "GBP/USD", "5m", 4, "AUTO_PRACTICE"),
+            FakeOrder("LIVE", "LOST", -10.0, 10.0, "MACD Momentum", "BREAKOUT", "USD/JPY", "15m", 5, "AUTO_PRACTICE"),
         ]
 
         sim_report = LearningEvaluationEngine.build_performance_report(orders, mode_filter="SIMULATION")
         self.assertEqual(sim_report["mode_filter"], "SIMULATION")
         self.assertEqual(sim_report["simulation_summary"]["total_trades"], 3)
         self.assertEqual(sim_report["live_summary"]["total_trades"], 1)
+        self.assertEqual(sim_report["auto_trade_summary"]["total_trades"], 2)
+        self.assertAlmostEqual(sim_report["auto_trade_summary"]["net_pnl"], 42.50, places=2)
+        self.assertEqual(sim_report["manual_trade_summary"]["total_trades"], 1)
+        self.assertEqual(len(sim_report["auto_by_regime"]), 1)
+        self.assertEqual(sim_report["auto_by_regime"][0]["label"], "STRONG_TREND")
         self.assertAlmostEqual(sim_report["active_summary"]["net_pnl"], 17.50, places=2)
         self.assertAlmostEqual(sim_report["active_summary"]["gross_profit"], 42.50, places=2)
         self.assertAlmostEqual(sim_report["active_summary"]["gross_loss"], 25.00, places=2)
@@ -567,6 +574,13 @@ class TestPurePythonEngines(unittest.TestCase):
         regime_labels = {row["label"]: row for row in sim_report["by_regime"]}
         self.assertIn("STRONG_TREND", regime_labels)
         self.assertEqual(regime_labels["STRONG_TREND"]["wins"], 2)
+
+        auto_filtered = LearningEvaluationEngine.build_performance_report(
+            orders, mode_filter="SIMULATION", origin_filter="AUTO_PRACTICE"
+        )
+        self.assertEqual(auto_filtered["origin_filter"], "AUTO_PRACTICE")
+        self.assertEqual(auto_filtered["active_summary"]["total_trades"], 2)
+        self.assertAlmostEqual(auto_filtered["active_summary"]["net_pnl"], 42.50, places=2)
 
         live_report = LearningEvaluationEngine.build_performance_report(orders, mode_filter="LIVE")
         self.assertEqual(live_report["active_summary"]["total_trades"], 1)

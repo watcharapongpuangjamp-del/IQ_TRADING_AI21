@@ -1,6 +1,7 @@
 package com.example.engine
 
 import com.example.model.ExecutionMode
+import com.example.model.ExecutionSource
 import com.example.model.ModePerformanceSummary
 import com.example.model.PerformanceAnalyticsReport
 import com.example.model.PerformanceBreakdownRow
@@ -13,16 +14,21 @@ import kotlin.math.round
 
 /**
  * Pure Kotlin Performance Analytics engine calculating mode-isolated metrics
- * (SIMULATION vs LIVE) and dimensional breakdowns by Strategy, Regime, Asset, and Timeframe.
+ * (SIMULATION vs LIVE), execution-origin isolation (AUTO_PRACTICE vs MANUAL),
+ * and dimensional breakdowns by Strategy, Regime, Asset, and Timeframe.
  */
 object PerformanceAnalyticsEngine {
 
     fun buildReport(
         trades: List<TradeRecord>,
-        modeFilter: String = "SIMULATION"
+        modeFilter: String = "SIMULATION",
+        originFilter: String = "ALL"
     ): PerformanceAnalyticsReport {
         val normalizedFilter = modeFilter.trim().uppercase().let {
             if (it in setOf("SIMULATION", "LIVE", "DEMO", "ALL")) it else "SIMULATION"
+        }
+        val normalizedOrigin = originFilter.trim().uppercase().let {
+            if (it in setOf("ALL", "AUTO_PRACTICE", "MANUAL", "CLI")) it else "ALL"
         }
 
         val settled = trades.filter {
@@ -38,22 +44,69 @@ object PerformanceAnalyticsEngine {
             ExecutionMode.safeValueOf(it.mode) == ExecutionMode.DEMO
         }
 
-        val (activeLabel, filtered) = when (normalizedFilter) {
+        // Strict Practice/SIMULATION isolation for Auto-Trade telemetry (never mix LIVE trades)
+        val simAutoTrades = simTrades.filter {
+            ExecutionSource.safeValueOf(it.executionSource) == ExecutionSource.AUTO_PRACTICE
+        }
+        val simManualTrades = simTrades.filter {
+            ExecutionSource.safeValueOf(it.executionSource) != ExecutionSource.AUTO_PRACTICE
+        }
+        val autoByRegime = buildBreakdown(simAutoTrades) { it.marketRegime.ifBlank { "UNKNOWN" } }
+        val rankedAutoRegimes = autoByRegime.filter { it.totalTrades >= 1 }
+        val bestAutoRegime = rankedAutoRegimes.maxWithOrNull(
+            compareBy<PerformanceBreakdownRow> { it.netPnl }
+                .thenBy { it.winRatePct }
+                .thenBy { it.totalTrades }
+        )
+        val worstAutoRegime = if (rankedAutoRegimes.size > 1) {
+            rankedAutoRegimes.minWithOrNull(
+                compareBy<PerformanceBreakdownRow> { it.netPnl }
+                    .thenBy { it.winRatePct }
+            )
+        } else null
+
+        val (activeLabel, modeFiltered) = when (normalizedFilter) {
             "ALL" -> "ALL (LABELED)" to settled
             "LIVE" -> "LIVE" to liveTrades
             "DEMO" -> "DEMO" to demoTrades
             else -> "SIMULATION" to simTrades
         }
 
+        val filtered = when (normalizedOrigin) {
+            "AUTO_PRACTICE" -> modeFiltered.filter {
+                ExecutionSource.safeValueOf(it.executionSource) == ExecutionSource.AUTO_PRACTICE
+            }
+            "MANUAL" -> modeFiltered.filter {
+                ExecutionSource.safeValueOf(it.executionSource) == ExecutionSource.MANUAL
+            }
+            "CLI" -> modeFiltered.filter {
+                ExecutionSource.safeValueOf(it.executionSource) == ExecutionSource.CLI
+            }
+            else -> modeFiltered
+        }
+
+        val effectiveActiveLabel = if (normalizedOrigin == "ALL") {
+            activeLabel
+        } else {
+            "$activeLabel • ${ExecutionSource.safeValueOf(normalizedOrigin).badgeText}"
+        }
+
         return PerformanceAnalyticsReport(
             modeFilter = normalizedFilter,
+            originFilter = normalizedOrigin,
             simulationSummary = computeSummary("SIMULATION", simTrades),
             liveSummary = computeSummary("LIVE", liveTrades),
-            activeSummary = computeSummary(activeLabel, filtered),
+            activeSummary = computeSummary(effectiveActiveLabel, filtered),
+            autoTradeSummary = computeSummary("AUTO_PRACTICE", simAutoTrades),
+            manualTradeSummary = computeSummary("MANUAL", simManualTrades),
             byStrategy = buildBreakdown(filtered) { it.strategyName.ifBlank { "Strategy" } },
             byRegime = buildBreakdown(filtered) { it.marketRegime.ifBlank { "UNKNOWN" } },
             byAsset = buildBreakdown(filtered) { it.instrument.ifBlank { "UNKNOWN" } },
-            byTimeframe = buildBreakdown(filtered) { it.timeframe.ifBlank { "1m" } }
+            byTimeframe = buildBreakdown(filtered) { it.timeframe.ifBlank { "1m" } },
+            autoByRegime = autoByRegime,
+            bestAutoRegime = bestAutoRegime,
+            worstAutoRegime = worstAutoRegime,
+            recentAutoTrades = simAutoTrades.sortedByDescending { it.createdAtMillis }.take(5)
         )
     }
 

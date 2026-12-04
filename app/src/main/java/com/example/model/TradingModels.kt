@@ -11,6 +11,20 @@ enum class ExecutionMode(val label: String) {
     }
 }
 
+enum class ExecutionSource(val label: String, val badgeText: String) {
+    MANUAL("Manual", "MANUAL"),
+    AUTO_PRACTICE("Auto-Trade (Practice)", "AUTO"),
+    CLI("Terminal CLI", "CLI");
+
+    val isAuto: Boolean
+        get() = this == AUTO_PRACTICE
+
+    companion object {
+        fun safeValueOf(raw: String?): ExecutionSource =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: MANUAL
+    }
+}
+
 enum class TradeDirection {
     CALL, PUT, NO_TRADE;
 
@@ -171,7 +185,8 @@ data class TradeRecord(
     val calibratedProbability: Double = 0.62,
     val explanation: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    val executionSource: String = ExecutionSource.MANUAL.name
 )
 
 data class DailyPnLSummary(
@@ -386,7 +401,8 @@ data class BackendOrderSummary(
     val exitPrice: Double = 0.0,
     val pnl: Double = 0.0,
     val requiresReconciliation: Boolean = false,
-    val message: String = ""
+    val message: String = "",
+    val executionSource: String = ExecutionSource.MANUAL.name
 )
 
 data class OrderLifecycleEvent(
@@ -588,13 +604,20 @@ data class ModePerformanceSummary(
 
 data class PerformanceAnalyticsReport(
     val modeFilter: String = "SIMULATION",
+    val originFilter: String = "ALL",
     val simulationSummary: ModePerformanceSummary = ModePerformanceSummary("SIMULATION"),
     val liveSummary: ModePerformanceSummary = ModePerformanceSummary("LIVE"),
     val activeSummary: ModePerformanceSummary = ModePerformanceSummary("SIMULATION"),
+    val autoTradeSummary: ModePerformanceSummary = ModePerformanceSummary("AUTO_PRACTICE"),
+    val manualTradeSummary: ModePerformanceSummary = ModePerformanceSummary("MANUAL"),
     val byStrategy: List<PerformanceBreakdownRow> = emptyList(),
     val byRegime: List<PerformanceBreakdownRow> = emptyList(),
     val byAsset: List<PerformanceBreakdownRow> = emptyList(),
-    val byTimeframe: List<PerformanceBreakdownRow> = emptyList()
+    val byTimeframe: List<PerformanceBreakdownRow> = emptyList(),
+    val autoByRegime: List<PerformanceBreakdownRow> = emptyList(),
+    val bestAutoRegime: PerformanceBreakdownRow? = null,
+    val worstAutoRegime: PerformanceBreakdownRow? = null,
+    val recentAutoTrades: List<TradeRecord> = emptyList()
 )
 
 data class BacktestTradeSample(

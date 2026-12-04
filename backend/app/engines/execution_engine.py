@@ -167,6 +167,7 @@ class TradeExecutionEngine:
             settlement_outcome=record.settlement_outcome,
             reconciled_at=record.reconciled_at,
             requires_reconciliation=unresolved,
+            execution_source=getattr(record, "execution_source", "MANUAL") or "MANUAL",
         )
 
     @staticmethod
@@ -517,6 +518,7 @@ class TradeExecutionEngine:
             lifecycle_state=OrderLifecycleState.CREATED.value,
             strategy_name=strategy.name,
             market_regime=_snapshot.regime.value,
+            execution_source=(getattr(request, "execution_source", "MANUAL") or "MANUAL").upper()[:24],
             date_key=date_key,
         )
         db.add(record)

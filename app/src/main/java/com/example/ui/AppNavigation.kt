@@ -214,6 +214,7 @@ private fun LocalTradingShell(
     val backendOrders by viewModel.backendOrders.collectAsStateWithLifecycle()
     val selectedOrderEvents by viewModel.selectedOrderEvents.collectAsStateWithLifecycle()
     val analyticsModeFilter by viewModel.analyticsModeFilter.collectAsStateWithLifecycle()
+    val analyticsOriginFilter by viewModel.analyticsOriginFilter.collectAsStateWithLifecycle()
     val performanceReport by viewModel.performanceReport.collectAsStateWithLifecycle()
     val backtestReport by viewModel.backtestReport.collectAsStateWithLifecycle()
     val isBacktestBusy by viewModel.isBacktestBusy.collectAsStateWithLifecycle()
@@ -364,7 +365,13 @@ private fun LocalTradingShell(
                                 selectedMlModelId = selectedMlModelId,
                                 onSelectMlModel = viewModel::selectActiveMlModel,
                                 onExecuteTerminalCommand = viewModel::executeTerminalCommand,
-                                onClearTerminalConsole = viewModel::clearTerminalConsole
+                                onClearTerminalConsole = viewModel::clearTerminalConsole,
+                                performanceReport = performanceReport,
+                                onOpenAutoTradeAnalytics = {
+                                    viewModel.setAnalyticsModeFilter("SIMULATION")
+                                    viewModel.setAnalyticsOriginFilter("AUTO_PRACTICE")
+                                    navigateTo(NavRoutes.PNL)
+                                }
                             )
                         }
                         composable(NavRoutes.STRATEGY) {
@@ -403,6 +410,8 @@ private fun LocalTradingShell(
                                 performanceReport = performanceReport,
                                 analyticsModeFilter = analyticsModeFilter,
                                 onSelectAnalyticsMode = viewModel::setAnalyticsModeFilter,
+                                analyticsOriginFilter = analyticsOriginFilter,
+                                onSelectAnalyticsOrigin = viewModel::setAnalyticsOriginFilter,
                                 backendOrders = backendOrders,
                                 selectedOrderEvents = selectedOrderEvents,
                                 isReconciling = terminalState.isReconciling,

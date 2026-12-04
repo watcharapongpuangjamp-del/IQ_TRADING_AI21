@@ -975,10 +975,15 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     )
     async def get_trading_performance(
         mode: str = Query(default="SIMULATION", pattern="^(SIMULATION|LIVE|DEMO|ALL)$"),
+        origin: str = Query(default="ALL", pattern="^(ALL|AUTO_PRACTICE|MANUAL|CLI)$"),
         db: Session = Depends(get_db),
     ) -> TradingPerformanceResponse:
         orders = db.query(OrderRecordModel).order_by(OrderRecordModel.created_at.asc()).all()
-        report = LearningEvaluationEngine.build_performance_report(orders, mode_filter=mode)
+        report = LearningEvaluationEngine.build_performance_report(
+            orders,
+            mode_filter=mode,
+            origin_filter=origin,
+        )
         return TradingPerformanceResponse(**report)
 
     @application.post(

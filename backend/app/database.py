@@ -37,6 +37,7 @@ def ensure_schema_migrations(target_engine) -> None:
             ("reconciled_at", "DATETIME"),
             ("strategy_name", "VARCHAR(80) NOT NULL DEFAULT 'Market Regime Adaptive'"),
             ("market_regime", "VARCHAR(32) NOT NULL DEFAULT 'UNKNOWN'"),
+            ("execution_source", "VARCHAR(24) NOT NULL DEFAULT 'MANUAL'"),
         ]
         for col_name, col_def in migrations:
             if col_name not in existing_cols:

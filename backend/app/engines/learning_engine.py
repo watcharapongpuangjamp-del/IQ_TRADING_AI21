@@ -107,10 +107,15 @@ class LearningEvaluationEngine:
     def build_performance_report(
         orders: Sequence[OrderRecordModel],
         mode_filter: str = "SIMULATION",
+        origin_filter: str = "ALL",
     ) -> Dict[str, object]:
         normalized_filter = (mode_filter or "SIMULATION").strip().upper()
         if normalized_filter not in ("SIMULATION", "LIVE", "DEMO", "ALL"):
             normalized_filter = "SIMULATION"
+
+        normalized_origin = (origin_filter or "ALL").strip().upper()
+        if normalized_origin not in ("ALL", "AUTO_PRACTICE", "MANUAL", "CLI"):
+            normalized_origin = "ALL"
 
         settled_all = [
             o for o in orders if o.status in (TradeStatus.WON.value, TradeStatus.LOST.value)
@@ -118,28 +123,49 @@ class LearningEvaluationEngine:
         sim_orders = [o for o in settled_all if str(getattr(o, "mode", "SIMULATION")).upper() == "SIMULATION"]
         live_orders = [o for o in settled_all if str(getattr(o, "mode", "")).upper() == "LIVE"]
 
+        sim_auto_orders = [
+            o for o in sim_orders if str(getattr(o, "execution_source", "MANUAL")).upper() == "AUTO_PRACTICE"
+        ]
+        sim_manual_orders = [
+            o for o in sim_orders if str(getattr(o, "execution_source", "MANUAL")).upper() != "AUTO_PRACTICE"
+        ]
+
         if normalized_filter == "ALL":
-            filtered_orders = settled_all
+            mode_filtered = settled_all
             active_label = "ALL (LABELED)"
         elif normalized_filter == "LIVE":
-            filtered_orders = live_orders
+            mode_filtered = live_orders
             active_label = "LIVE"
         elif normalized_filter == "DEMO":
-            filtered_orders = [o for o in settled_all if str(getattr(o, "mode", "")).upper() == "DEMO"]
+            mode_filtered = [o for o in settled_all if str(getattr(o, "mode", "")).upper() == "DEMO"]
             active_label = "DEMO"
         else:
-            filtered_orders = sim_orders
+            mode_filtered = sim_orders
             active_label = "SIMULATION"
+
+        if normalized_origin == "ALL":
+            filtered_orders = mode_filtered
+        else:
+            filtered_orders = [
+                o for o in mode_filtered
+                if str(getattr(o, "execution_source", "MANUAL")).upper() == normalized_origin
+            ]
+            active_label = f"{active_label} • {normalized_origin}"
 
         sim_summary = LearningEvaluationEngine._compute_mode_metrics("SIMULATION", sim_orders)
         live_summary = LearningEvaluationEngine._compute_mode_metrics("LIVE", live_orders)
         active_summary = LearningEvaluationEngine._compute_mode_metrics(active_label, filtered_orders)
+        auto_summary = LearningEvaluationEngine._compute_mode_metrics("AUTO_PRACTICE", sim_auto_orders)
+        manual_summary = LearningEvaluationEngine._compute_mode_metrics("MANUAL", sim_manual_orders)
 
         return {
             "mode_filter": normalized_filter,
+            "origin_filter": normalized_origin,
             "simulation_summary": sim_summary,
             "live_summary": live_summary,
             "active_summary": active_summary,
+            "auto_trade_summary": auto_summary,
+            "manual_trade_summary": manual_summary,
             "by_strategy": LearningEvaluationEngine._build_breakdown(
                 filtered_orders, lambda o: getattr(o, "strategy_name", "Market Regime Adaptive")
             ),
@@ -151,6 +177,9 @@ class LearningEvaluationEngine:
             ),
             "by_timeframe": LearningEvaluationEngine._build_breakdown(
                 filtered_orders, lambda o: getattr(o, "timeframe", "1m")
+            ),
+            "auto_by_regime": LearningEvaluationEngine._build_breakdown(
+                sim_auto_orders, lambda o: getattr(o, "market_regime", "UNKNOWN")
             ),
         }
 

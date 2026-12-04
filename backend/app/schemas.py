@@ -311,6 +311,7 @@ class OrderSubmitRequest(BaseModel):
     expiry_seconds: int = Field(default=60, ge=30, le=3600)
     mode: ExecutionMode = ExecutionMode.SIMULATION
     idempotency_key: str = Field(..., min_length=8, max_length=128)
+    execution_source: str = Field(default="MANUAL", max_length=24)
 
 
 class OrderSubmitResponse(BaseModel):
@@ -326,6 +327,7 @@ class OrderSubmitResponse(BaseModel):
     settlement_outcome: Optional[str] = None
     reconciled_at: Optional[datetime] = None
     requires_reconciliation: bool = False
+    execution_source: str = "MANUAL"
 
 
 class OrderLifecycleEventResponse(BaseModel):
@@ -601,13 +603,17 @@ class ModePerformanceSummarySchema(BaseModel):
 
 class TradingPerformanceResponse(BaseModel):
     mode_filter: str
+    origin_filter: str = "ALL"
     simulation_summary: ModePerformanceSummarySchema
     live_summary: ModePerformanceSummarySchema
     active_summary: ModePerformanceSummarySchema
+    auto_trade_summary: ModePerformanceSummarySchema
+    manual_trade_summary: ModePerformanceSummarySchema
     by_strategy: List[PerformanceBreakdownRowSchema]
     by_regime: List[PerformanceBreakdownRowSchema]
     by_asset: List[PerformanceBreakdownRowSchema]
     by_timeframe: List[PerformanceBreakdownRowSchema]
+    auto_by_regime: List[PerformanceBreakdownRowSchema] = Field(default_factory=list)
 
 
 class BacktestRunRequest(BaseModel):

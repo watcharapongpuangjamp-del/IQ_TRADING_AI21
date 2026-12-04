@@ -427,4 +427,37 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithText("$0.00 / $180.00").assertExists()
     composeTestRule.onNodeWithText("$0.00 / $260.00").assertExists()
   }
+
+  @Test
+  fun `terminal auto trade telemetry card navigates to pre-filtered pnl regime analytics`() {
+    composeTestRule.setContent {
+      IQTradingTheme {
+        AppNavigation()
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("auth_quick_demo_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("terminal_lazy_column").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    composeTestRule.onNodeWithTag("terminal_lazy_column")
+      .performScrollToNode(hasTestTag("terminal_auto_trade_telemetry_card"))
+    composeTestRule.onNodeWithTag("terminal_auto_trade_telemetry_card").assertExists()
+    composeTestRule.onNodeWithText("Auto-Trade Regime Telemetry").assertExists()
+
+    composeTestRule.onNodeWithTag("view_auto_pnl_analytics_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      org.robolectric.shadows.ShadowLooper.shadowMainLooper()
+        .idleFor(200, java.util.concurrent.TimeUnit.MILLISECONDS)
+      composeTestRule.onAllNodesWithTag("pnl_lazy_column").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("pnl_lazy_column")
+      .performScrollToNode(hasTestTag("performance_analytics_panel"))
+    composeTestRule.onNodeWithTag("analytics_origin_auto_practice").performScrollTo().assertExists()
+    composeTestRule.onNodeWithTag("analytics_breakdown_tab_regime").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("pnl_lazy_column")
+      .performScrollToNode(hasTestTag("journal_origin_auto_practice"))
+    composeTestRule.onNodeWithTag("journal_origin_auto_practice").performScrollTo().assertExists()
+  }
 }

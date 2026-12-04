@@ -48,7 +48,8 @@ data class LocalTradeCacheEntity(
     val calibratedProbability: Double,
     val explanation: String,
     val createdAtMillis: Long,
-    val syncedToCloud: Boolean = true
+    val syncedToCloud: Boolean = true,
+    val executionSource: String = "MANUAL"
 )
 
 @Entity(tableName = "local_user_profiles")
@@ -214,7 +215,7 @@ interface TradingDao {
         LocalRiskPolicyEntity::class,
         LocalDailySummaryEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class TradingDatabase : RoomDatabase() {
@@ -358,6 +359,14 @@ abstract class TradingDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `local_trade_logs` ADD COLUMN `executionSource` TEXT NOT NULL DEFAULT 'MANUAL'"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: TradingDatabase? = null
 
@@ -368,7 +377,7 @@ abstract class TradingDatabase : RoomDatabase() {
                     TradingDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

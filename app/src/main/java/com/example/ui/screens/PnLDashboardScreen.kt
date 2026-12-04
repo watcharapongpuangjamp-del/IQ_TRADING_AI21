@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.example.engine.TradeJournalExporter
 import com.example.model.BackendOrderSummary
 import com.example.model.DailyPnLSummary
+import com.example.model.ExecutionSource
 import com.example.model.OrderLifecycleEvent
 import com.example.model.OrderLifecycleState
 import com.example.model.PerformanceAnalyticsReport
@@ -78,6 +79,8 @@ fun PnLDashboardScreen(
     performanceReport: PerformanceAnalyticsReport = PerformanceAnalyticsReport(),
     analyticsModeFilter: String = "SIMULATION",
     onSelectAnalyticsMode: (String) -> Unit = {},
+    analyticsOriginFilter: String = "ALL",
+    onSelectAnalyticsOrigin: (String) -> Unit = {},
     backendOrders: List<BackendOrderSummary> = emptyList(),
     selectedOrderEvents: List<OrderLifecycleEvent> = emptyList(),
     isReconciling: Boolean = false,
@@ -93,9 +96,17 @@ fun PnLDashboardScreen(
     var selectedBackendOrder by remember { mutableStateOf<BackendOrderSummary?>(null) }
     var journalQuery by remember { mutableStateOf("") }
     var journalStatusFilter by remember { mutableStateOf(TradeJournalExporter.FILTER_ALL) }
+    var journalOriginFilter by remember(analyticsOriginFilter) {
+        mutableStateOf(analyticsOriginFilter)
+    }
 
-    val filteredTrades = remember(trades, journalQuery, journalStatusFilter) {
-        TradeJournalExporter.filterTrades(trades, journalQuery, journalStatusFilter)
+    val filteredTrades = remember(trades, journalQuery, journalStatusFilter, journalOriginFilter) {
+        TradeJournalExporter.filterTrades(
+            trades = trades,
+            query = journalQuery,
+            statusFilter = journalStatusFilter,
+            originFilter = journalOriginFilter
+        )
     }
 
     fun writeUriUtf8(uri: Uri, content: String, label: String) {
@@ -134,7 +145,9 @@ fun PnLDashboardScreen(
     val peakDrawdown = todaySummary?.peakDrawdown ?: 0.0
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("pnl_lazy_column"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -245,12 +258,14 @@ fun PnLDashboardScreen(
             }
         }
 
-        // Phase 8: Mode-Isolated Performance Analytics & Breakdowns
+        // Phase 8: Mode & Origin Isolated Performance Analytics & Breakdowns
         item {
             PerformanceAnalyticsPanel(
                 report = performanceReport,
                 selectedModeFilter = analyticsModeFilter,
-                onSelectModeFilter = onSelectAnalyticsMode
+                onSelectModeFilter = onSelectAnalyticsMode,
+                selectedOriginFilter = analyticsOriginFilter,
+                onSelectOriginFilter = onSelectAnalyticsOrigin
             )
         }
 
@@ -450,6 +465,32 @@ fun PnLDashboardScreen(
                         )
                     }
                 }
+
+                val originOptions = listOf(
+                    TradeJournalExporter.FILTER_ALL to "All Origins",
+                    TradeJournalExporter.FILTER_AUTO to "AUTO",
+                    TradeJournalExporter.FILTER_MANUAL to "MANUAL",
+                    "CLI" to "CLI"
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    originOptions.forEach { (code, label) ->
+                        FilterChip(
+                            selected = journalOriginFilter.equals(code, ignoreCase = true),
+                            onClick = { journalOriginFilter = code },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = if (code == TradeJournalExporter.FILTER_AUTO) tradingColors.bullishContainer else tradingColors.cyanContainer,
+                                selectedLabelColor = if (code == TradeJournalExporter.FILTER_AUTO) tradingColors.bullish else tradingColors.cyan
+                            ),
+                            modifier = Modifier.testTag("journal_origin_${code.lowercase()}")
+                        )
+                    }
+                }
             }
         }
 
@@ -515,13 +556,37 @@ fun PnLDashboardScreen(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
+                            val execSource = ExecutionSource.safeValueOf(trade.executionSource)
+                            val originTint = when (execSource) {
+                                ExecutionSource.AUTO_PRACTICE -> tradingColors.bullish
+                                ExecutionSource.CLI -> tradingColors.warning
+                                ExecutionSource.MANUAL -> tradingColors.cyan
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${trade.instrument} • ${trade.direction} (${trade.timeframe})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    color = tradingColors.surfaceCanvas,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, originTint.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = execSource.badgeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = originTint,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             Text(
-                                text = "${trade.instrument} • ${trade.direction} (${trade.timeframe})",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "${trade.mode} • ${trade.strategyName} • Conf ${trade.confidenceScore}%",
+                                text = "${trade.mode} • ${trade.marketRegime} • ${trade.strategyName} • Conf ${trade.confidenceScore}%",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -550,6 +615,7 @@ fun PnLDashboardScreen(
         val timeText = SimpleDateFormat("dd MMM HH:mm:ss", Locale.getDefault()).format(
             Date(if (trade.createdAtMillis > 0L) trade.createdAtMillis else System.currentTimeMillis())
         )
+        val execSource = ExecutionSource.safeValueOf(trade.executionSource)
 
         AlertDialog(
             onDismissRequest = { selectedTrade = null },
@@ -557,7 +623,8 @@ fun PnLDashboardScreen(
             title = { Text("${trade.instrument} • ${trade.direction}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("สถานะ: ${trade.status} (${trade.mode})")
+                    Text("สถานะ: ${trade.status} (${trade.mode} • ${execSource.label})")
+                    Text("Market Regime: ${trade.marketRegime} | กลยุทธ์: ${trade.strategyName}")
                     Text("เวลา: $timeText")
                     Text("วงเงิน: $${String.format("%.2f", trade.amount)} | P&L: $${String.format("%.2f", trade.pnl)}")
                     Text("ราคาเข้า: ${trade.entryPrice} -> ออก: ${trade.exitPrice}")

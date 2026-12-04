@@ -339,7 +339,8 @@ data class OrderSubmitRequestDto(
     val amount: Double,
     val expiry_seconds: Int,
     val mode: String,
-    val idempotency_key: String
+    val idempotency_key: String,
+    val execution_source: String = "MANUAL"
 )
 
 @JsonClass(generateAdapter = true)
@@ -355,7 +356,8 @@ data class OrderSubmitResponseDto(
     val lifecycle_state: String = "SETTLED",
     val settlement_outcome: String? = null,
     val reconciled_at: String? = null,
-    val requires_reconciliation: Boolean = false
+    val requires_reconciliation: Boolean = false,
+    val execution_source: String = "MANUAL"
 ) {
     fun toDomain(): BackendOrderSummary = BackendOrderSummary(
         orderId = order_id,
@@ -368,7 +370,8 @@ data class OrderSubmitResponseDto(
         exitPrice = exit_price,
         pnl = pnl,
         requiresReconciliation = requires_reconciliation,
-        message = message.orEmpty()
+        message = message.orEmpty(),
+        executionSource = execution_source
     )
 }
 
@@ -733,23 +736,31 @@ data class ModePerformanceSummaryDto(
 @JsonClass(generateAdapter = true)
 data class TradingPerformanceResponseDto(
     val mode_filter: String = "SIMULATION",
+    val origin_filter: String = "ALL",
     val simulation_summary: ModePerformanceSummaryDto = ModePerformanceSummaryDto("SIMULATION"),
     val live_summary: ModePerformanceSummaryDto = ModePerformanceSummaryDto("LIVE"),
     val active_summary: ModePerformanceSummaryDto = ModePerformanceSummaryDto("SIMULATION"),
+    val auto_trade_summary: ModePerformanceSummaryDto = ModePerformanceSummaryDto("AUTO_PRACTICE"),
+    val manual_trade_summary: ModePerformanceSummaryDto = ModePerformanceSummaryDto("MANUAL"),
     val by_strategy: List<PerformanceBreakdownRowDto> = emptyList(),
     val by_regime: List<PerformanceBreakdownRowDto> = emptyList(),
     val by_asset: List<PerformanceBreakdownRowDto> = emptyList(),
-    val by_timeframe: List<PerformanceBreakdownRowDto> = emptyList()
+    val by_timeframe: List<PerformanceBreakdownRowDto> = emptyList(),
+    val auto_by_regime: List<PerformanceBreakdownRowDto> = emptyList()
 ) {
     fun toDomain(): PerformanceAnalyticsReport = PerformanceAnalyticsReport(
         modeFilter = mode_filter,
+        originFilter = origin_filter,
         simulationSummary = simulation_summary.toDomain(),
         liveSummary = live_summary.toDomain(),
         activeSummary = active_summary.toDomain(),
+        autoTradeSummary = auto_trade_summary.toDomain(),
+        manualTradeSummary = manual_trade_summary.toDomain(),
         byStrategy = by_strategy.map { it.toDomain() },
         byRegime = by_regime.map { it.toDomain() },
         byAsset = by_asset.map { it.toDomain() },
-        byTimeframe = by_timeframe.map { it.toDomain() }
+        byTimeframe = by_timeframe.map { it.toDomain() },
+        autoByRegime = auto_by_regime.map { it.toDomain() }
     )
 }
 
