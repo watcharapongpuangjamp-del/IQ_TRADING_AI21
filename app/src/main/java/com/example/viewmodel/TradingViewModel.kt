@@ -1039,17 +1039,27 @@ class TradingViewModel(
             )
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.RESULT_VERIFICATION) }
-            repeat(3) {
-                delay(1000L)
-                val updated = simEngine.nextTick(
-                    _terminalState.value.candles,
-                    strategy.instrument,
-                    _terminalState.value.selectedTimeframe.defaultExpirySec
-                )
-                applyAnalysis(updated, _terminalState.value.streamTransport, null)
-            }
+            // SIMULATION settlement follows the strategy's configured expiry.
+            // Market updates continue through the active stream/local simulation loop;
+            // do not inject extra synthetic ticks solely to force an early settlement.
+            val expirySeconds = strategy.expirySeconds.coerceIn(1, 3600)
+            delay(expirySeconds * 1000L)
 
-            val exitPrice = _terminalState.value.candles.last().close
+            val settlementCandles = _terminalState.value.candles
+            if (settlementCandles.isEmpty()) {
+                localRepository.settleTrade(
+                    localTradeId,
+                    exitPrice = 0.0,
+                    status = TradeStatus.FAILED,
+                    pnl = 0.0
+                )
+                finishPipeline(
+                    ExecutionStage.IDLE,
+                    "SIMULATION ยุติ: ไม่มีข้อมูลราคาสำหรับตรวจผลเมื่อครบเวลา Expiry"
+                )
+                return
+            }
+            val exitPrice = settlementCandles.last().close
             val won = when (directionToUse) {
                 TradeDirection.CALL -> exitPrice > entryPrice
                 TradeDirection.PUT -> exitPrice < entryPrice
