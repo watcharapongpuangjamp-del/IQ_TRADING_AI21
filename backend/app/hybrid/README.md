@@ -187,3 +187,22 @@ submit a non-HOLD signal with an entry price, stake, payout and expiry, then set
 after the expiry timestamp using a supplied exit price. It calculates WIN/LOSS/DRAW and
 simulated PnL. It has no broker adapter, network calls or durable storage. It is a test
 harness, not evidence of execution quality or a substitute for a verified settlement feed.
+
+
+## Feature distribution drift monitor
+
+`ModelDriftMonitor` compares a reference feature window with a recent window using
+Population Stability Index (PSI) and standardized mean shift. Bin boundaries are derived
+from the baseline only; the monitor fails closed on insufficient samples, non-finite values
+or schema mismatch. A drift report is an observation and diagnostic signal only. It does
+not disable trading, alter strategy weights, retrain a model, or replace the champion.
+Thresholds should be validated against representative historical windows and false-alarm
+rates before operational use.
+
+## Paper-trading lifecycle status
+
+`PaperTradeSimulator` currently holds simulated trades in process memory only. It rejects
+HOLD signals, enforces expiry before settlement, and computes WIN/LOSS/DRAW and simulated
+PnL from caller-supplied exit prices. It is not yet a durable SQLite ledger and does not
+consume an authoritative broker settlement stream. Restarting the process loses its paper
+trade history; do not treat these simulated outcomes as verified broker labels.
