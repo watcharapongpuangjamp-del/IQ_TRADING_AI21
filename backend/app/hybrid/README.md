@@ -223,3 +223,19 @@ prices. `open_trades()` restores outstanding simulated positions after process r
 This ledger does not consume an authoritative broker settlement stream. Its simulated
 outcomes must not be treated as verified broker labels or automatically copied into the
 training dataset. Use a file path for durable local storage; in-memory mode is volatile.
+
+
+## Paper Champion/Challenger evaluation
+
+`PaperEvaluationGate` compares two model IDs using settled rows from the local paper
+ledger, scoped to one provider, asset, timeframe and explicit timezone-aware opening-time
+window. It requires both models to meet the configured minimum sample count and requires
+equal settled sample counts. It then checks challenger expectancy improvement and limits
+the allowed increase in absolute PnL drawdown.
+
+The report returns `eligible_for_next_test` and explicit rejection reasons. This is not
+model promotion, not a live-routing decision and not a statistical guarantee. The gate does
+not claim that equal counts make individual trades paired observations; it only enforces a
+matched market/time scope and equal sample volume. Paper outcomes remain based on supplied
+exit prices, not broker-confirmed settlements. A passing report permits only a separately
+reviewed next test. Champion selection and runtime routing remain explicit manual actions.
