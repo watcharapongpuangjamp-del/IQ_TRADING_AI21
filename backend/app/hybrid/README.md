@@ -24,16 +24,21 @@ timeframe. `MarketDataPipeline` validates OHLC, timestamps, duplicates, gaps and
 candle freshness. Default strategy eligibility requires 20 candles and quality score 90.
 The cache is volatile process memory, not persistent storage or a replacement for local SQL.
 
-## AI signal gateway
+## AI feature and signal gateway
 
 `FeatureBuilder` accepts only quality-gated batches and builds deterministic baseline
-features (one-period return, five-period mean return, realized volatility, fast/slow
-moving averages, spread and momentum). It does not train a model or make a trade decision.
+features (one-period return, five-period mean return, realized volatility, moving averages,
+spread and momentum). `SignalGateway` validates provider, asset, timeframe, confidence,
+model ID, timestamp, expiry and data-quality context. It has no broker dependency and
+cannot submit orders. A validated signal is not authorization to trade.
 
-`SignalGateway` validates provider, asset, timeframe, confidence, model ID, timestamp,
-expiry and data-quality context. A rejected signal carries explicit reason codes.
-This gateway has no broker dependency and cannot submit orders. A validated signal is
-not an authorization to trade.
+## End-to-end read-only market data service
+
+`HybridMarketDataService` coordinates the active verified Practice adapter, candle
+pipeline, health monitor and feature builder. It returns a single snapshot containing
+provider/asset/timeframe, quality result, health state, optional features and error details.
+Features are constructed only when both the data quality gate and freshness monitor pass.
+No order execution path is exposed.
 
 ## API source assessment
 
