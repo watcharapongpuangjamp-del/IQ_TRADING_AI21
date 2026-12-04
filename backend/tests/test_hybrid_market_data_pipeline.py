@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 
@@ -39,12 +40,20 @@ def test_duplicate_candles_are_deduplicated():
     assert "DUPLICATE_CANDLES" in batch.quality.reasons
 
 
-def test_gap_and_stale_data_block_strategy():
-    rows = make_candles()
-    rows[10:] = make_candles(15, start=rows[10].timestamp + timedelta(minutes=5))
+def test_gap_blocks_strategy_without_misclassifying_old_lookback_as_stale():
+    rows = make_candles(10, start=NOW - timedelta(minutes=29))
+    rows += make_candles(15, start=NOW - timedelta(minutes=14))
     batch = MarketDataPipeline(minimum_candles=20).ingest(rows, now=NOW)
     assert not batch.strategy_eligible
     assert "MISSING_CANDLES" in batch.quality.reasons
+    assert "STALE_CANDLE" not in batch.quality.reasons
+
+
+def test_stale_latest_candle_blocks_strategy():
+    rows = make_candles(start=NOW - timedelta(minutes=30))
+    batch = MarketDataPipeline(minimum_candles=20).ingest(rows, now=NOW)
+    assert not batch.strategy_eligible
+    assert "STALE_CANDLE" in batch.quality.reasons
 
 
 def test_insufficient_history_blocks_strategy():
@@ -55,7 +64,7 @@ def test_insufficient_history_blocks_strategy():
 
 def test_mixed_assets_are_rejected():
     rows = make_candles()
-    other = Candle(**{**rows[0].__dict__, "asset_id": "EURUSD"})
+    other = replace(rows[0], asset_id="EURUSD")
     batch = MarketDataPipeline().ingest(rows + [other], now=NOW)
     assert not batch.strategy_eligible
     assert "MIXED_SERIES" in batch.quality.reasons
