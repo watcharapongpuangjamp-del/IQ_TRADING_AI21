@@ -5,7 +5,7 @@ and `iq-core==1.0.11`.
 
 ## Safety and isolation
 
-- PRACTICE only; no REAL account mode or REAL execution path exists in this contract.
+- PRACTICE only; the hybrid risk engine rejects any account mode other than PRACTICE.
 - One active provider/session at a time. Provider clients and mutable session state are isolated.
 - Each adapter normalizes provider entities at the edge.
 - Failed login or PRACTICE verification triggers best-effort cleanup.
@@ -35,10 +35,21 @@ cannot submit orders. A validated signal is not authorization to trade.
 ## End-to-end read-only market data service
 
 `HybridMarketDataService` coordinates the active verified Practice adapter, candle
-pipeline, health monitor and feature builder. It returns a single snapshot containing
-provider/asset/timeframe, quality result, health state, optional features and error details.
-Features are constructed only when both the data quality gate and freshness monitor pass.
-No order execution path is exposed.
+pipeline, health monitor and feature builder. It returns a snapshot containing provider,
+asset/timeframe, quality, health state, optional features and error details. Features are
+built only when both data quality and freshness checks pass.
+
+## Decision and risk layer
+
+`RiskEngine` uses Decimal arithmetic and configurable limits for per-trade stake,
+aggregate open exposure, daily realized loss, equity drawdown, consecutive losses,
+minimum balance and minimum payout. It rejects non-PRACTICE account mode and returns a
+bounded `TradeIntent` only when every guard passes.
+
+`DecisionCoordinator` requires a validated non-HOLD AI signal before invoking the risk
+engine. It combines signal and portfolio checks but has no broker dependency and cannot
+place an order. An approved intent is a proposal for a later, separately authorized
+execution layer, not an order submission.
 
 ## API source assessment
 
@@ -52,4 +63,5 @@ No order execution path is exposed.
 
 Unit tests are mocked and deterministic. They do not authenticate to IQ Option, prove
 live candle delivery, or execute Practice orders. Broker execution and settlement remain
-disabled in the hybrid contract pending further validation.
+disabled in the hybrid contract pending further validation. GitHub Actions status must be
+checked independently; a commit existing is not evidence that its tests passed.
