@@ -9,7 +9,7 @@ from typing import Dict, List
 
 from dataclasses import asdict, replace
 from pathlib import Path
-from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
@@ -413,7 +413,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         tags=["Hybrid Paper Trading"],
     )
     async def get_hybrid_paper_performance(
-        request: __import__("fastapi").Request,
+        request: Request,
         recent_limit: int = Query(default=25, ge=1, le=200),
     ) -> Dict[str, object]:
         """Read-only metrics from the isolated local hybrid paper ledger."""
