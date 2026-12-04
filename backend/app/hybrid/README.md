@@ -115,3 +115,29 @@ the training portion, then evaluate on the following test portion.
 outcomes. These weights can be supplied to `EnsembleEngine`; unknown strategies default to
 weight 1.0. Never calculate weights from the same test window used to report out-of-sample
 performance. No automatic model-weight update or DQN training is implemented yet.
+
+
+## Supervised model training and champion/challenger registry
+
+`DecisionDataset.load_training_examples` exports only CALL/PUT decisions with WIN/LOSS
+labels. It excludes unlabeled, DRAW, EXPIRED and UNKNOWN outcomes. It encodes the proposed
+direction as input features; the binary target means whether that historical proposed
+direction won, not a direct prediction of CALL versus PUT. Only verified settlement labels
+should be written to this dataset.
+
+`LogisticTrainingPipeline` is a dependency-free baseline binary classifier. It requires
+a consistent feature schema, both classes and a minimum sample count; it normalizes
+features using training-set statistics and trains with deterministic full-batch gradient
+descent. Evaluate it on a separate chronological holdout set. This is supervised learning,
+not reinforcement learning or DQN.
+
+`LocalModelRegistry` stores model parameters and evaluation metrics in SQLite. The
+`ChampionChallengerGate` compares champion and challenger on the same holdout sample count,
+requires a minimum holdout size, a minimum log-loss improvement and no accuracy regression.
+A passing report only marks a challenger eligible. Promotion remains an explicit separate
+operation; initial champion selection requires manual approval.
+
+The trainer does not yet convert its win-probability output into a CALL/PUT signal, nor
+does it automatically replace the model used by `ModelInferenceService`. This separation
+is intentional until calibration, directional selection, temporal validation and
+paper-trading acceptance are implemented.
