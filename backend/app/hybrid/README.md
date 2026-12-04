@@ -60,3 +60,41 @@ passed live Practice tests.
    distinguish “not found” from transport/API failure.
 4. Add opt-in Practice execution tests only after read-only connection and market
    data tests pass.
+
+
+## Milestone 2: normalized domain boundary
+
+Added provider-neutral models in `models.py`:
+
+- `Asset`: provider-scoped identity, symbol, market kind and availability.
+- `Candle`: Decimal OHLC values, timeframe and timezone-aware timestamp.
+- `Payout`: percentage rate with market type, expiry and observation time.
+- `OrderSnapshot`: stable order identity, lifecycle state, amount, direction and P&L.
+
+Pure conversion helpers in `normalizers.py` currently cover inspected iq-core Candle
+and Instrument entities, iqair Candle payloads and iqair Position / iq-core
+TradeResult lifecycle records.
+
+### Normalization constraints
+
+- Provider IDs are namespaced by provider; identical numeric IDs from two APIs are
+  not assumed to identify the same asset or order.
+- Candle timestamps are converted to timezone-aware UTC. The iq-core Candle entity
+  itself uses a naive `datetime.fromtimestamp()`; conversion therefore uses the
+  host-local timezone semantics of the source object before converting to UTC.
+- OHLC consistency and positive timeframe are validated at model construction.
+- iqair `closed` positions map to WON/LOST only when the close reason supports it;
+  other closed reasons map to CLOSED, not a guessed win/loss.
+- iq-core TradeResult represents a completed trade and maps WIN/LOOSE/DRAW to
+  terminal lifecycle states.
+- Payout is represented in percentage points (for example, 85 means 85%). No
+  cross-provider payout adapter has been enabled yet because source methods use
+  different payloads and expiry semantics.
+
+### Not implemented yet
+
+The normalized models do not imply that order submission is enabled. The hybrid
+UnifiedBroker protocol still exposes only session, balance and candle methods.
+No automatic retry is allowed for order submission until idempotency and
+post-timeout reconciliation are implemented. Live Practice order acceptance,
+status polling and settlement remain unverified.
