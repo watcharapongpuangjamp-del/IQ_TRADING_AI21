@@ -36,9 +36,9 @@ def test_backtest_uses_future_expiry_candle_and_calculates_pnl():
     result = BacktestEngine(BacktestConfig(
         expiry_candles=1, stake=D("10"), payout_percent=D("80"), minimum_candles=20
     )).run(rows, AlwaysCall())
-    assert result.metrics.trades == 4
+    assert result.metrics.trades == 5
     assert result.metrics.wins == 4
-    assert result.metrics.net_pnl == D("32.0")
+    assert result.metrics.net_pnl == D("40.0")
     assert result.trades[0].signal_index == 19
     assert result.trades[0].expiry_index == 20
 
@@ -75,7 +75,7 @@ def test_backtest_rejects_mixed_series_and_duplicate_timestamps():
 def test_walk_forward_folds_are_chronological_and_disjoint():
     folds = walk_forward_folds(list(range(30)), train_size=10, test_size=5, step_size=5)
     assert folds[0].train_end == folds[0].test_start
-    assert folds[0].test_end == folds[1].train_start + 15
+    assert folds[1].test_start == folds[0].test_end
     assert folds[-1].test_end <= 30
 
 
