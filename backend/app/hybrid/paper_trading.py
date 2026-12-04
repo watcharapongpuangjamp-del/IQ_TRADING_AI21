@@ -32,6 +32,8 @@ class PaperTrade:
     settled_at: datetime | None = None
     outcome: str | None = None
     pnl: Decimal | None = None
+    model_id: str | None = None
+    strategy_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +53,8 @@ class PaperPerformance:
 
 class PaperTradeSimulator:
     """Persistent local SQLite paper ledger; no broker, network or cloud access."""
+
+    _GROUP_FIELDS = {"provider", "asset_id", "timeframe_seconds", "model_id", "strategy_id"}
 
     def __init__(self, database_path: str | Path = ":memory:") -> None:
         requested_path = str(database_path)
@@ -78,10 +82,19 @@ class PaperTradeSimulator:
                     exit_price TEXT,
                     settled_at TEXT,
                     outcome TEXT,
-                    pnl TEXT
+                    pnl TEXT,
+                    model_id TEXT,
+                    strategy_id TEXT
                 )
             """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(paper_trades)")}
+            if "model_id" not in columns:
+                db.execute("ALTER TABLE paper_trades ADD COLUMN model_id TEXT")
+            if "strategy_id" not in columns:
+                db.execute("ALTER TABLE paper_trades ADD COLUMN strategy_id TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS idx_paper_status_expiry ON paper_trades(status, expires_at)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_paper_asset_time ON paper_trades(asset_id, timeframe_seconds)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_paper_model_strategy ON paper_trades(model_id, strategy_id)")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database_path, timeout=10, uri=self._uri)
@@ -100,11 +113,12 @@ class PaperTradeSimulator:
             exit_price=Decimal(row["exit_price"]) if row["exit_price"] is not None else None,
             settled_at=datetime.fromisoformat(row["settled_at"]) if row["settled_at"] else None,
             outcome=row["outcome"], pnl=Decimal(row["pnl"]) if row["pnl"] is not None else None,
+            model_id=row["model_id"], strategy_id=row["strategy_id"],
         )
 
     def submit(
         self, *, signal: AISignal, entry_price: Decimal, stake: Decimal,
-        payout_percent: Decimal, expires_at: datetime,
+        payout_percent: Decimal, expires_at: datetime, strategy_id: str | None = None,
     ) -> PaperTrade:
         if signal.action not in (SignalAction.CALL, SignalAction.PUT):
             raise ValueError("HOLD signals cannot create paper trades")
@@ -122,16 +136,19 @@ class PaperTradeSimulator:
             trade_id=str(uuid4()), provider=signal.provider, asset_id=signal.asset_id,
             timeframe_seconds=signal.timeframe_seconds, direction=signal.action,
             stake=stake, payout_percent=payout_percent, entry_price=entry_price,
-            opened_at=opened, expires_at=expiry,
+            opened_at=opened, expires_at=expiry, model_id=signal.model_id,
+            strategy_id=strategy_id,
         )
         with self._connect() as db:
-            db.execute("""INSERT INTO paper_trades VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-            )""", (
+            db.execute("""INSERT INTO paper_trades (
+                trade_id, provider, asset_id, timeframe_seconds, direction, stake,
+                payout_percent, entry_price, opened_at, expires_at, status, exit_price,
+                settled_at, outcome, pnl, model_id, strategy_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
                 trade.trade_id, trade.provider, trade.asset_id, trade.timeframe_seconds,
                 trade.direction.value, str(trade.stake), str(trade.payout_percent),
                 str(trade.entry_price), trade.opened_at.isoformat(), trade.expires_at.isoformat(),
-                trade.status, None, None, None, None,
+                trade.status, None, None, None, None, trade.model_id, trade.strategy_id,
             ))
         return trade
 
@@ -187,8 +204,9 @@ class PaperTradeSimulator:
             rows = db.execute("SELECT * FROM paper_trades WHERE status='OPEN' ORDER BY expires_at").fetchall()
         return tuple(self._to_trade(row) for row in rows)
 
-    def performance(self) -> PaperPerformance:
-        settled = tuple(trade for trade in self.snapshot() if trade.status == "SETTLED")
+    @staticmethod
+    def _summarize(trades: tuple[PaperTrade, ...]) -> PaperPerformance:
+        settled = tuple(trade for trade in trades if trade.status == "SETTLED")
         wins = sum(trade.outcome == "WIN" for trade in settled)
         losses = sum(trade.outcome == "LOSS" for trade in settled)
         draws = sum(trade.outcome == "DRAW" for trade in settled)
@@ -201,7 +219,7 @@ class PaperTradeSimulator:
             max_drawdown = max(max_drawdown, peak - equity)
         count = len(settled)
         return PaperPerformance(
-            trades=len(self.snapshot()), settled=count, open_trades=len(self.open_trades()),
+            trades=len(trades), settled=count, open_trades=len(trades) - count,
             wins=wins, losses=losses, draws=draws,
             win_rate=(wins / (wins + losses)) if wins + losses else 0.0,
             net_pnl=sum((trade.pnl or Decimal("0") for trade in settled), Decimal("0")),
@@ -211,3 +229,17 @@ class PaperTradeSimulator:
             expectancy_per_settled_trade=(sum((trade.pnl or Decimal("0") for trade in settled),
                                                Decimal("0")) / count if count else Decimal("0")),
         )
+
+    def performance(self) -> PaperPerformance:
+        return self._summarize(self.snapshot())
+
+    def performance_by(self, dimension: str) -> dict[str, PaperPerformance]:
+        """Aggregate the ledger by one allow-listed dimension; missing IDs group as UNASSIGNED."""
+        if dimension not in self._GROUP_FIELDS:
+            raise ValueError(f"Unsupported performance dimension: {dimension}")
+        grouped: dict[str, list[PaperTrade]] = {}
+        for trade in self.snapshot():
+            value = getattr(trade, dimension)
+            key = "UNASSIGNED" if value is None else str(value)
+            grouped.setdefault(key, []).append(trade)
+        return {key: self._summarize(tuple(items)) for key, items in sorted(grouped.items())}
