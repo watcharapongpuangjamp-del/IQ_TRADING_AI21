@@ -8,6 +8,7 @@ on:
       - develop
       - feature/android-native-no-fastapi
       - feature/dual-terminal-command-console
+      - feature/base-ai-hybrid-practice-modules
     tags:
       - "v*"
   pull_request:
@@ -15,6 +16,7 @@ on:
       - main
       - master
       - feature/standalone-broker-accounting-capital-lock
+      - feature/dual-terminal-command-console
   workflow_dispatch:
     inputs:
       run_tests:
@@ -78,7 +80,7 @@ jobs:
 
       - name: Run Quantitative & Risk Engine Unit Tests
         if: ${{ inputs.run_tests != 'false' }}
-        run: gradle :app:testDebugUnitTest --tests "com.example.TradingEnginesUnitTest" --tests "com.example.LocalOrderLedgerDaoTest" --tests "com.example.data.broker.PracticeSessionGateTest" --tests "com.example.data.broker.PracticeAccountControllerTest" --tests "com.example.data.broker.IqOptionHttpLoginClientTest" --tests "com.example.data.broker.IqOptionReadOnlySessionProtocolTest" --tests "com.example.data.broker.IqOptionPracticeReadOnlyGatewayTest" --tests "com.example.data.broker.IqOptionWebSocketTransportTest" --tests "com.example.data.broker.IqOptionPracticeProfileParserTest" --tests "com.example.terminal.TerminalCommandDispatcherTest"
+        run: gradle :app:testDebugUnitTest --tests "com.example.PaperPerformanceDtoTest" --tests "com.example.TradingEnginesUnitTest" --tests "com.example.LocalOrderLedgerDaoTest" --tests "com.example.data.broker.PracticeSessionGateTest" --tests "com.example.data.broker.PracticeAccountControllerTest" --tests "com.example.data.broker.IqOptionHttpLoginClientTest" --tests "com.example.data.broker.IqOptionReadOnlySessionProtocolTest" --tests "com.example.data.broker.IqOptionPracticeReadOnlyGatewayTest" --tests "com.example.data.broker.IqOptionWebSocketTransportTest" --tests "com.example.data.broker.IqOptionPracticeProfileParserTest" --tests "com.example.terminal.TerminalCommandDispatcherTest"
 
       - name: Build Debug APK
         run: gradle :app:assembleDebug
