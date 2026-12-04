@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PACKAGE="com.aistudio.iqtrading.mrxkqp"
+ACTIVITY="$PACKAGE/com.example.MainActivity"
+
+if ! command -v adb >/dev/null 2>&1; then
+  echo "ERROR: adb not found. Install Android Platform Tools first." >&2
+  exit 127
+fi
+if [[ $# -lt 1 ]]; then
+  echo "Usage: iqta <command>"
+  echo "Example: iqta 'system status'"
+  echo "Example: iqta 'market list'"
+  exit 2
+fi
+
+COMMAND="$*"
+if [[ ${#COMMAND} -gt 240 ]]; then
+  echo "ERROR: command exceeds 240 characters" >&2
+  exit 2
+fi
+
+# Start log capture before dispatch so the response is visible in this terminal.
+adb logcat -s IQTA_TERMINAL:I '*:S' &
+LOGCAT_PID=$!
+trap 'kill "$LOGCAT_PID" >/dev/null 2>&1 || true' EXIT
+
+adb shell am start -n "$ACTIVITY" --es iqta_command "$COMMAND" >/dev/null
+sleep 1
+kill "$LOGCAT_PID" >/dev/null 2>&1 || true
+wait "$LOGCAT_PID" 2>/dev/null || true

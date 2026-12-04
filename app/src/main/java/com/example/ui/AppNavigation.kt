@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -51,6 +52,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import android.util.Log
+import com.example.terminal.ExternalTerminalCommandBus
+import com.example.terminal.TerminalCommandDispatcher
 import com.example.data.local.TradingDatabase
 import com.example.data.broker.IqOptionPracticeReadOnlyGateway
 import com.example.data.remote.BackendConnectorClient
@@ -197,6 +201,26 @@ private fun LocalTradingShell(
         ?: StrategyConfig(userId = currentUserId)
     val riskPolicy = (riskPolicyState as? LocalUiState.Success)?.data
         ?: RiskPolicy(userId = currentUserId)
+    val executeTerminalCommand: (String) -> String = { raw ->
+        TerminalCommandDispatcher.execute(
+            raw = raw,
+            state = terminalState,
+            onSelectInstrument = viewModel::selectInstrument,
+            onSelectTimeframe = viewModel::selectTimeframe,
+            onManualTrade = viewModel::executeManualOrder,
+            onEmergencyStop = viewModel::triggerEmergencyStop,
+            onReconcileOrders = { viewModel.reconcileBackendOrders() },
+            onToggleAutoTrade = viewModel::toggleAutoTrade,
+            emergencyStopped = riskPolicy.emergencyStopped
+        )
+    }
+    val latestTerminalCommand by rememberUpdatedState(executeTerminalCommand)
+    LaunchedEffect(viewModel) {
+        ExternalTerminalCommandBus.commands.collect { command ->
+            val response = latestTerminalCommand(command)
+            Log.i("IQTA_TERMINAL", response.replace("\\n", " | "))
+        }
+    }
     val trades = (tradesState as? LocalUiState.Success)?.data.orEmpty()
     val dailySummaries = (dailySummariesState as? LocalUiState.Success)?.data.orEmpty()
     val todayDateKey = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
@@ -324,7 +348,8 @@ private fun LocalTradingShell(
                                 onStepReplay = viewModel::stepReplay,
                                 onResetReplay = viewModel::resetReplay,
                                 onExitReplay = viewModel::exitReplayMode,
-                                onReconcileOrders = { viewModel.reconcileBackendOrders() }
+                                onReconcileOrders = { viewModel.reconcileBackendOrders() },
+                                onExecuteCommand = executeTerminalCommand
                             )
                         }
                         composable(NavRoutes.STRATEGY) {

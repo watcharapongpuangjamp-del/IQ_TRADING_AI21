@@ -17,6 +17,7 @@ import com.example.engine.LiveReadinessEvaluator
 import com.example.engine.LocalBacktestEngine
 import com.example.engine.LocalStrategySelectorEngine
 import com.example.engine.MarketSimulationEngine
+import com.example.engine.SimulationSettlementEngine
 import com.example.engine.MultiTimeframeLocalEngine
 import com.example.engine.PerformanceAnalyticsEngine
 import com.example.engine.RiskManagementEngine
@@ -796,6 +797,17 @@ class TradingViewModel(
 
     private suspend fun runTradePipeline(forcedDirection: TradeDirection?, isAuto: Boolean) {
         if (_terminalState.value.isOrderInFlight) return
+        if (_terminalState.value.accountMode == "PRACTICE") {
+            finishPipeline(
+                ExecutionStage.IDLE,
+                "BLOCKED: บัญชี PRACTICE เชื่อมต่อได้เฉพาะอ่านข้อมูล — Native connector ยังไม่รองรับ Order Execution"
+            )
+            return
+        }
+        if (_terminalState.value.accountMode == "REAL" || !_terminalState.value.realAccountLocked) {
+            finishPipeline(ExecutionStage.IDLE, "BLOCKED: REAL trading ถูกล็อก")
+            return
+        }
         _terminalState.update { it.copy(isOrderInFlight = true, executionStage = ExecutionStage.MARKET_DATA) }
         val settings = integrationSettings.value
 
@@ -808,7 +820,7 @@ class TradingViewModel(
                 return
             }
 
-            val strategy = activeStrategy()
+            val strategy = activeStrategy().copy(instrument = _terminalState.value.selectedInstrument)
             _terminalState.update { it.copy(executionStage = ExecutionStage.MARKET_ANALYSIS) }
             val snapshot = TechnicalAnalysisEngine.analyze(candles, strategy)
 
@@ -864,7 +876,7 @@ class TradingViewModel(
             if (mode != ExecutionMode.SIMULATION) {
                 finishPipeline(
                     ExecutionStage.IDLE,
-                    "ระงับการส่งคำสั่ง: PRACTICE ยังไม่มี Native Broker Session ที่ยืนยันแล้ว และ REAL ถูกล็อก"
+                    "ระงับการส่งคำสั่ง: Native IQ Option PRACTICE connector ปัจจุบันเป็น READ ONLY — ยืนยัน Session และอ่านยอดเงินได้ แต่ยังไม่มีการส่ง/ติดตาม Order; REAL ถูกล็อก"
                 )
                 return
             }
@@ -1028,35 +1040,51 @@ class TradingViewModel(
             )
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.RESULT_VERIFICATION) }
-            repeat(3) {
-                delay(1000L)
-                val updated = simEngine.nextTick(
-                    _terminalState.value.candles,
-                    strategy.instrument,
-                    _terminalState.value.selectedTimeframe.defaultExpirySec
-                )
-                applyAnalysis(updated, _terminalState.value.streamTransport, null)
-            }
+            // SIMULATION settlement follows the strategy's configured expiry.
+            // Market updates continue through the active stream/local simulation loop;
+            // do not inject extra synthetic ticks solely to force an early settlement.
+            val expirySeconds = strategy.expirySeconds.coerceIn(1, 3600)
+            delay(expirySeconds * 1000L)
 
-            val exitPrice = _terminalState.value.candles.last().close
-            val won = when (directionToUse) {
-                TradeDirection.CALL -> exitPrice > entryPrice
-                TradeDirection.PUT -> exitPrice < entryPrice
-                TradeDirection.NO_TRADE -> false
+            val settlementCandles = _terminalState.value.candles
+            if (settlementCandles.isEmpty()) {
+                localRepository.settleTrade(
+                    localTradeId,
+                    exitPrice = 0.0,
+                    status = TradeStatus.FAILED,
+                    pnl = 0.0
+                )
+                finishPipeline(
+                    ExecutionStage.IDLE,
+                    "SIMULATION ยุติ: ไม่มีข้อมูลราคาสำหรับตรวจผลเมื่อครบเวลา Expiry"
+                )
+                return
             }
-            val finalStatus = if (won) TradeStatus.WON else TradeStatus.LOST
-            val pnl = if (won) strategy.tradeAmount * spec.payoutRate else -strategy.tradeAmount
+            val exitPrice = settlementCandles.last().close
+            val settlement = SimulationSettlementEngine.evaluate(
+                direction = directionToUse,
+                entryPrice = entryPrice,
+                exitPrice = exitPrice,
+                stake = strategy.tradeAmount,
+                payoutRate = spec.payoutRate
+            )
+            val finalStatus = settlement.status
+            val pnl = settlement.pnl
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.TRADE_LOGGING) }
             localRepository.settleTrade(localTradeId, exitPrice, finalStatus, pnl)
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.PERFORMANCE_EVAL) }
-            updateProfileAndDailySummary(pnl = pnl, won = won)
-            if (!won) {
+            updateProfileAndDailySummary(pnl = pnl, won = settlement.won)
+            if (settlement.won == false) {
                 _terminalState.update { it.copy(lastLossTimestampMillis = System.currentTimeMillis()) }
             }
 
-            val resultBadge = if (won) "WON (+$${format2(pnl)})" else "LOST (-$${format2(strategy.tradeAmount)})"
+            val resultBadge = when (settlement.won) {
+                true -> "WON (+${format2(pnl)})"
+                false -> "LOST (-${format2(strategy.tradeAmount)})"
+                null -> "DRAW (stake returned)"
+            }
             dispatchAlerts(
                 isTradeResult = true,
                 title = "TRADE SETTLED • $resultBadge",
@@ -1067,8 +1095,11 @@ class TradingViewModel(
             )
             finishPipeline(
                 ExecutionStage.IDLE,
-                if (won) "ปิดออเดอร์ ${directionToUse.name} ชนะ +$${format2(pnl)}"
-                else "ปิดออเดอร์ ${directionToUse.name} ขาดทุน -$${format2(strategy.tradeAmount)}"
+                when (settlement.won) {
+                    true -> "ปิดออเดอร์ ${directionToUse.name} ชนะ +${format2(pnl)}"
+                    false -> "ปิดออเดอร์ ${directionToUse.name} ขาดทุน -${format2(strategy.tradeAmount)}"
+                    null -> "ปิดออเดอร์ ${directionToUse.name} เสมอ — คืนเงินต้นใน SIMULATION"
+                }
             )
         } catch (e: CancellationException) {
             throw e
@@ -1392,6 +1423,16 @@ class TradingViewModel(
 
     fun toggleAutoTrade(enabled: Boolean) {
         viewModelScope.launch {
+            if (enabled && (
+                    currentExecutionMode() != ExecutionMode.SIMULATION ||
+                        _terminalState.value.accountMode == "PRACTICE" ||
+                        _terminalState.value.accountMode == "REAL"
+                    )
+            ) {
+                _snackbarMessage.value =
+                    "ไม่สามารถเปิด Auto Trading ได้: ขณะนี้เปิดใช้งานได้เฉพาะ SIMULATION เพราะ Native IQ Option PRACTICE connector ยังเป็น READ ONLY"
+                return@launch
+            }
             val policy = currentRiskPolicy()
             if (enabled && policy.emergencyStopped) {
                 _snackbarMessage.value = "กรุณาปลดล็อก Emergency Stop ก่อนเปิด Auto-Trade"
@@ -1969,7 +2010,7 @@ class TradingViewModel(
         }
     }
 
-    private suspend fun updateProfileAndDailySummary(pnl: Double, won: Boolean) {
+    private suspend fun updateProfileAndDailySummary(pnl: Double, won: Boolean?) {
         val updatedBal = (currentBalance() + pnl).coerceAtLeast(0.0)
         localRepository.updateUserBalanceAndMode(
             userId = currentUserId,
@@ -1987,10 +2028,14 @@ class TradingViewModel(
             userId = currentUserId,
             dateKey = dateKey,
             totalTrades = (existing?.totalTrades ?: 0) + 1,
-            wins = (existing?.wins ?: 0) + if (won) 1 else 0,
-            losses = (existing?.losses ?: 0) + if (won) 0 else 1,
+            wins = (existing?.wins ?: 0) + if (won == true) 1 else 0,
+            losses = (existing?.losses ?: 0) + if (won == false) 1 else 0,
             netPnl = newNetPnl,
-            consecutiveLosses = if (won) 0 else (existing?.consecutiveLosses ?: 0) + 1,
+            consecutiveLosses = when (won) {
+                true -> 0
+                false -> (existing?.consecutiveLosses ?: 0) + 1
+                null -> existing?.consecutiveLosses ?: 0
+            },
             peakDrawdown = maxOf(existing?.peakDrawdown ?: 0.0, currentDrawdown)
         )
         localRepository.upsertDailySummary(summary)

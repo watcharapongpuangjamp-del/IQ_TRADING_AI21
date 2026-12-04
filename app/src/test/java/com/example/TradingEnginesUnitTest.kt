@@ -1100,6 +1100,45 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
         assertFalse(policy.canExecuteReal(ExecutionMode.LIVE, true))
         assertFalse(policy.canExecuteReal(ExecutionMode.SIMULATION, true))
     }
+
+    @Test
+    fun simulationSettlement_returnsWinLossAndNeutralDrawCorrectly() {
+        val win = com.example.engine.SimulationSettlementEngine.evaluate(
+            TradeDirection.CALL, 1.1000, 1.1010, 25.0, 0.85
+        )
+        assertEquals(com.example.model.TradeStatus.WON, win.status)
+        assertEquals(21.25, win.pnl, 1e-9)
+        assertEquals(true, win.won)
+
+        val loss = com.example.engine.SimulationSettlementEngine.evaluate(
+            TradeDirection.PUT, 1.1000, 1.1010, 25.0, 0.85
+        )
+        assertEquals(com.example.model.TradeStatus.LOST, loss.status)
+        assertEquals(-25.0, loss.pnl, 1e-9)
+        assertEquals(false, loss.won)
+
+        val draw = com.example.engine.SimulationSettlementEngine.evaluate(
+            TradeDirection.CALL, 1.1000, 1.1000, 25.0, 0.85
+        )
+        assertEquals(com.example.model.TradeStatus.CANCELLED, draw.status)
+        assertEquals(0.0, draw.pnl, 1e-9)
+        assertEquals(null, draw.won)
+    }
+
+    @Test
+    fun simulationSettlement_rejectsInvalidPricesAndNoTradeDirection() {
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            com.example.engine.SimulationSettlementEngine.evaluate(
+                TradeDirection.CALL, 0.0, 1.1, 25.0, 0.85
+            )
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            com.example.engine.SimulationSettlementEngine.evaluate(
+                TradeDirection.NO_TRADE, 1.1, 1.2, 25.0, 0.85
+            )
+        }
+    }
+
 }
 
 
