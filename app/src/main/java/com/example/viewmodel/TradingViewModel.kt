@@ -10,6 +10,7 @@ import com.example.data.broker.PracticeAccountState
 import com.example.data.broker.PracticeBrokerGateway
 import com.example.data.remote.MarketIntelligenceResponseDto
 import com.example.data.remote.OrderSubmitRequestDto
+import com.example.data.remote.PaperPerformanceDashboardDto
 import com.example.data.remote.ReplayEvaluationResponseDto
 import com.example.data.remote.TelegramNotifier
 import com.example.data.repository.LocalTradingRepository
@@ -229,6 +230,14 @@ class TradingViewModel(
             val settledOrAll = (state as? LocalUiState.Success)?.data.orEmpty()
             PerformanceAnalyticsEngine.buildReport(settledOrAll, filter)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), PerformanceAnalyticsReport())
+
+    private val _paperPerformanceState =
+        MutableStateFlow<LocalUiState<PaperPerformanceDashboardDto>>(LocalUiState.Loading)
+    val paperPerformanceState: StateFlow<LocalUiState<PaperPerformanceDashboardDto>> =
+        _paperPerformanceState.asStateFlow()
+
+    private val _isPaperPerformanceBusy = MutableStateFlow(false)
+    val isPaperPerformanceBusy: StateFlow<Boolean> = _isPaperPerformanceBusy.asStateFlow()
 
     private val _backtestReport = MutableStateFlow<BacktestReport?>(null)
     val backtestReport: StateFlow<BacktestReport?> = _backtestReport.asStateFlow()
@@ -1558,6 +1567,26 @@ class TradingViewModel(
     }
 
     // --- Phase 8: Performance Mode Filter, Backtesting & System Diagnostics ---
+
+    fun refreshPaperPerformance() {
+        viewModelScope.launch {
+            _isPaperPerformanceBusy.value = true
+            val baseUrl = integrationSettings.value.backendBaseUrl
+            if (!backendClient.isValidHttpUrl(baseUrl)) {
+                _paperPerformanceState.value = LocalUiState.Error("กรุณาตั้งค่า Backend URL ในหน้า Connect")
+                _isPaperPerformanceBusy.value = false
+                return@launch
+            }
+            backendClient.fetchPaperPerformance(baseUrl, credentialVault.getBackendToken(), recentLimit = 50)
+                .onSuccess { report -> _paperPerformanceState.value = LocalUiState.Success(report) }
+                .onFailure { error ->
+                    _paperPerformanceState.value = LocalUiState.Error(
+                        error.localizedMessage ?: "โหลด Paper Performance ไม่สำเร็จ"
+                    )
+                }
+            _isPaperPerformanceBusy.value = false
+        }
+    }
 
     fun setAnalyticsModeFilter(mode: String) {
         _analyticsModeFilter.value = mode
