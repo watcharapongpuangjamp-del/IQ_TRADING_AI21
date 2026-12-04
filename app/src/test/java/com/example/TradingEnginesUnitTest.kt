@@ -1140,6 +1140,66 @@ class TradingEnginesUnitTest {
 
         assertEquals(listOf(1, 76), codec.candidateActiveIds("EUR/USD"))
     }
+
+    @Test
+    fun terminalCommandEngine_parsesFullCommandCatalog_andValidatesInputs() {
+        val engine = com.example.engine.TerminalCommandEngine
+        assertTrue(engine.COMMAND_CATALOG.size >= 28)
+
+        val helpCmd = engine.parse("/help risk")
+        assertTrue(helpCmd is com.example.engine.ParsedTerminalCommand.Help)
+        assertEquals("risk", (helpCmd as com.example.engine.ParsedTerminalCommand.Help).topic)
+
+        val assetCmd = engine.parse("asset eurusd-otc")
+        assertTrue(assetCmd is com.example.engine.ParsedTerminalCommand.SetAsset)
+        assertEquals("EUR/USD-OTC", (assetCmd as com.example.engine.ParsedTerminalCommand.SetAsset).symbol)
+
+        val tfCmd = engine.parse("tf m5")
+        assertTrue(tfCmd is com.example.engine.ParsedTerminalCommand.SetTimeframe)
+        assertEquals(com.example.model.Timeframe.M5, (tfCmd as com.example.engine.ParsedTerminalCommand.SetTimeframe).timeframe)
+
+        val modeCmd = engine.parse("mode blitz")
+        assertTrue(modeCmd is com.example.engine.ParsedTerminalCommand.SetInvestmentMode)
+        assertEquals(com.example.model.TradingInvestmentMode.BLITZ, (modeCmd as com.example.engine.ParsedTerminalCommand.SetInvestmentMode).mode)
+
+        val buyCmd = engine.parse("buy $35")
+        assertTrue(buyCmd is com.example.engine.ParsedTerminalCommand.PlaceOrder)
+        assertEquals(TradeDirection.CALL, (buyCmd as com.example.engine.ParsedTerminalCommand.PlaceOrder).direction)
+        assertEquals(35.0, buyCmd.amountOverride ?: 0.0, 1e-6)
+
+        val sellCmd = engine.parse("put 15")
+        assertTrue(sellCmd is com.example.engine.ParsedTerminalCommand.PlaceOrder)
+        assertEquals(TradeDirection.PUT, (sellCmd as com.example.engine.ParsedTerminalCommand.PlaceOrder).direction)
+        assertEquals(15.0, sellCmd.amountOverride ?: 0.0, 1e-6)
+
+        val btCmd = engine.parse("bt ema_trend 5m 40")
+        assertTrue(btCmd is com.example.engine.ParsedTerminalCommand.BacktestCmd)
+        btCmd as com.example.engine.ParsedTerminalCommand.BacktestCmd
+        assertEquals("ema_trend", btCmd.strategyId)
+        assertEquals(com.example.model.Timeframe.M5, btCmd.timeframe)
+        assertEquals(40.0, btCmd.stakeAmount ?: 0.0, 1e-6)
+
+        val riskSet = engine.parse("risk set max_trade 75")
+        assertTrue(riskSet is com.example.engine.ParsedTerminalCommand.RiskCmd)
+        riskSet as com.example.engine.ParsedTerminalCommand.RiskCmd
+        assertEquals("set", riskSet.subCommand)
+        assertEquals("max_trade", riskSet.key)
+        assertEquals(75.0, riskSet.value ?: 0.0, 1e-6)
+
+        val stopCmd = engine.parse("kill")
+        assertTrue(stopCmd is com.example.engine.ParsedTerminalCommand.EmergencyStop)
+
+        val resumeCmd = engine.parse("unlock")
+        assertTrue(resumeCmd is com.example.engine.ParsedTerminalCommand.ResumeTrading)
+
+        val badCmd = engine.parse("rm -rf /")
+        assertTrue(badCmd is com.example.engine.ParsedTerminalCommand.Invalid)
+
+        val suggestions = engine.autocompleteSuggestions("st")
+        assertTrue(suggestions.any { it.command == "status" })
+        assertTrue(suggestions.any { it.command == "strategy" })
+        assertTrue(suggestions.any { it.command == "stop" })
+    }
 }
 
 private class InMemoryTradingDao : com.example.data.local.TradingDao {

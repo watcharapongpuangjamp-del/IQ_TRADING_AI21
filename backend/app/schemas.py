@@ -731,3 +731,25 @@ class PracticeSessionResponse(BaseModel):
     session_id: str = ""
     status_detail: str
     checked_at: datetime
+
+
+class TerminalCommandSpecSchema(BaseModel):
+    command: str
+    aliases: List[str] = Field(default_factory=list)
+    syntax: str
+    description: str
+    category: str
+
+
+class TerminalCommandExecuteRequest(BaseModel):
+    command: str = Field(..., min_length=1, max_length=300)
+    instrument: str = Field(default="EUR/USD", min_length=3, max_length=20)
+    timeframe: str = Field(default="1m", pattern="^(1m|5m|15m)$")
+
+
+class TerminalCommandExecuteResponse(BaseModel):
+    command: str
+    canonical_command: str
+    status: str
+    lines: List[str]
+    executed_at: datetime

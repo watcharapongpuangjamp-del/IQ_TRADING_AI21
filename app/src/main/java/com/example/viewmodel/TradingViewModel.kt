@@ -23,6 +23,8 @@ import com.example.engine.RiskManagementEngine
 import com.example.engine.SignalEngine
 import com.example.engine.SystemDiagnosticsRunner
 import com.example.engine.TechnicalAnalysisEngine
+import com.example.engine.ParsedTerminalCommand
+import com.example.engine.TerminalCommandEngine
 import com.example.model.BackendHealthState
 import com.example.model.BackendOrderSummary
 import com.example.model.BacktestReport
@@ -58,6 +60,8 @@ import com.example.model.StrategySelectionReport
 import com.example.model.StreamTransportMode
 import com.example.model.SystemDiagnosticsReport
 import com.example.model.TechnicalSnapshot
+import com.example.model.TerminalCommandLogEntry
+import com.example.model.TerminalCommandStatus
 import com.example.model.Timeframe
 import com.example.model.TradingInvestmentMode
 import com.example.model.TradeDirection
@@ -121,7 +125,20 @@ data class TerminalUiState(
     val activeModelDriftStatus: DriftStatus = DriftStatus.HEALTHY,
     val activeModelDriftScore: Double = 0.0,
     val activeModelDriftNotes: String = "",
-    val lastDriftReport: MlDriftReport? = null
+    val lastDriftReport: MlDriftReport? = null,
+    val commandLogs: List<TerminalCommandLogEntry> = listOf(
+        TerminalCommandLogEntry(
+            id = "boot_cli",
+            timestampMillis = System.currentTimeMillis(),
+            commandText = "system boot",
+            status = TerminalCommandStatus.INFO,
+            lines = listOf(
+                "IQ Trading AI Command Console พร้อมใช้งาน (${TerminalCommandEngine.COMMAND_CATALOG.size} คำสั่ง)",
+                "พิมพ์ 'help' เพื่อดูคำสั่งทั้งหมด (เช่น status, analyze, signal, call 25, backtest, risk, stop)"
+            )
+        )
+    ),
+    val commandHistory: List<String> = emptyList()
 )
 
 class TradingViewModel(
@@ -1059,11 +1076,17 @@ class TradingViewModel(
 
     // --- Execution Lifecycle ---
 
-    fun executeManualOrder(requestedDirection: TradeDirection? = null) {
-        viewModelScope.launch { runTradePipeline(forcedDirection = requestedDirection, isAuto = false) }
+    fun executeManualOrder(requestedDirection: TradeDirection? = null, stakeOverride: Double? = null) {
+        viewModelScope.launch {
+            runTradePipeline(forcedDirection = requestedDirection, isAuto = false, stakeOverride = stakeOverride)
+        }
     }
 
-    private suspend fun runTradePipeline(forcedDirection: TradeDirection?, isAuto: Boolean) {
+    private suspend fun runTradePipeline(
+        forcedDirection: TradeDirection?,
+        isAuto: Boolean,
+        stakeOverride: Double? = null
+    ) {
         if (_terminalState.value.isOrderInFlight) return
         _terminalState.update { it.copy(isOrderInFlight = true, executionStage = ExecutionStage.MARKET_DATA) }
 
@@ -1076,7 +1099,12 @@ class TradingViewModel(
                 return
             }
 
-            val strategy = effectiveActiveStrategy()
+            val baseStrategy = effectiveActiveStrategy()
+            val strategy = if (stakeOverride != null && stakeOverride > 0.0) {
+                baseStrategy.copy(tradeAmount = stakeOverride)
+            } else {
+                baseStrategy
+            }
             _terminalState.update { it.copy(executionStage = ExecutionStage.MARKET_ANALYSIS) }
             val snapshot = TechnicalAnalysisEngine.analyze(candles, strategy)
 
@@ -2984,6 +3012,589 @@ class TradingViewModel(
     private fun format2(value: Double): String = String.format("%.2f", value)
     private fun formatPrice(value: Double): String =
         if (value >= 100.0) String.format("%.2f", value) else String.format("%.5f", value)
+
+    // --- Terminal Command Console System ---
+
+    fun clearTerminalConsole() {
+        _terminalState.update {
+            it.copy(
+                commandLogs = listOf(
+                    TerminalCommandLogEntry(
+                        id = "clr_${UUID.randomUUID().toString().take(8)}",
+                        timestampMillis = System.currentTimeMillis(),
+                        commandText = "clear",
+                        status = TerminalCommandStatus.INFO,
+                        lines = listOf("ล้างหน้าจอ Console แล้ว • พิมพ์ 'help' เพื่อดูคำสั่งทั้งหมด")
+                    )
+                )
+            )
+        }
+    }
+
+    fun executeTerminalCommand(rawInput: String) {
+        val safeCommandText = SecretRedactor.redact(
+            rawInput.trim(),
+            credentialVault.getBackendToken(),
+            credentialVault.getTelegramBotToken(),
+            credentialVault.getIqOptionSsid(),
+            credentialVault.getPracticePassword()
+        )
+        if (safeCommandText.isBlank()) {
+            appendCommandLog(
+                commandText = "",
+                status = TerminalCommandStatus.WARNING,
+                lines = listOf("กรุณาพิมพ์คำสั่ง (เช่น 'help', 'status', 'analyze', 'call 25')")
+            )
+            return
+        }
+
+        val parsed = TerminalCommandEngine.parse(safeCommandText)
+        _terminalState.update { state ->
+            state.copy(commandHistory = (state.commandHistory + safeCommandText).takeLast(30))
+        }
+
+        viewModelScope.launch {
+            val term = _terminalState.value
+            val policy = currentRiskPolicy()
+            val strategy = effectiveActiveStrategy()
+            val mode = currentExecutionMode()
+            val session = practiceSession.value
+
+            when (parsed) {
+                is ParsedTerminalCommand.Invalid -> {
+                    appendCommandLog(safeCommandText, TerminalCommandStatus.ERROR, listOf(parsed.reason))
+                }
+
+                is ParsedTerminalCommand.Help -> {
+                    val topic = parsed.topic
+                    if (topic != null) {
+                        val spec = TerminalCommandEngine.findCommandSpec(topic)
+                        if (spec == null) {
+                            appendCommandLog(
+                                safeCommandText,
+                                TerminalCommandStatus.ERROR,
+                                listOf("ไม่พบคำสั่ง '$topic' ในคู่มือ • พิมพ์ 'help' เพื่อดูทั้งหมด")
+                            )
+                        } else {
+                            val aliases = if (spec.aliases.isNotEmpty()) " (Aliases: ${spec.aliases.joinToString(", ")})" else ""
+                            appendCommandLog(
+                                safeCommandText,
+                                TerminalCommandStatus.INFO,
+                                listOf(
+                                    "[${spec.category.label}] ${spec.syntax}$aliases",
+                                    "รายละเอียด: ${spec.description}"
+                                )
+                            )
+                        }
+                    } else {
+                        val grouped = TerminalCommandEngine.COMMAND_CATALOG.groupBy { it.category }
+                        val out = mutableListOf("คำสั่ง Terminal ทั้งหมด (${TerminalCommandEngine.COMMAND_CATALOG.size} คำสั่ง):")
+                        grouped.forEach { (cat, specs) ->
+                            out.add("— ${cat.label} —")
+                            specs.forEach { sp ->
+                                out.add("  ${sp.syntax} : ${sp.description}")
+                            }
+                        }
+                        appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, out)
+                    }
+                }
+
+                is ParsedTerminalCommand.Clear -> {
+                    clearTerminalConsole()
+                }
+
+                is ParsedTerminalCommand.History -> {
+                    val hist = _terminalState.value.commandHistory
+                    val lines = if (hist.isEmpty()) {
+                        listOf("ยังไม่มีประวัติคำสั่ง")
+                    } else {
+                        listOf("ประวัติคำสั่งล่าสุด (${hist.size} รายการ):") +
+                            hist.takeLast(12).mapIndexed { idx, cmd -> "${idx + 1}. $cmd" }
+                    }
+                    appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, lines)
+                }
+
+                is ParsedTerminalCommand.Status -> {
+                    val latestPrice = term.candles.lastOrNull()?.close?.let { formatPrice(it) } ?: "N/A"
+                    val ws = term.wsState
+                    val wsText = "Market=${if (ws.marketConnected) "UP" else "DOWN"}, Signal=${if (ws.signalConnected) "UP" else "DOWN"}, Sys=${if (ws.systemConnected) "UP" else "DOWN"}"
+                    val selectedMl = selectableMlModels.value.firstOrNull { it.modelId == selectedMlModelId.value }?.displayName ?: selectedMlModelId.value
+                    appendCommandLog(
+                        safeCommandText,
+                        TerminalCommandStatus.INFO,
+                        listOf(
+                            "Mode: ${mode.name} | Invest: ${term.tradingInvestmentMode.labelTh} | Transport: ${term.streamTransport.label}",
+                            "Asset: ${term.selectedInstrument} ($latestPrice) | TF: ${term.selectedTimeframe.code} | Stake: $${format2(strategy.tradeAmount)}",
+                            "Balance: ${session.currency} ${format2(currentBalance())} | Auto-Trade: ${if (policy.autoTradeEnabled) "ON" else "OFF"} | Kill-Stop: ${if (policy.emergencyStopped) "ACTIVE" else "CLEAR"}",
+                            "Strategy: ${strategy.name} | ML Model: $selectedMl",
+                            "WS: $wsText | Unresolved Orders: ${term.unresolvedOrdersCount}",
+                            "Risk Gate: ${if (term.riskValidation.allowed) "ALLOWED" else "BLOCKED"} (${term.riskValidation.reason})"
+                        )
+                    )
+                }
+
+                is ParsedTerminalCommand.Diagnostics -> {
+                    appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, listOf("กำลังรัน System Diagnostics ตรวจสอบระบบทั้งหมด..."))
+                    runSystemDiagnostics()
+                }
+
+                is ParsedTerminalCommand.DryRun -> {
+                    appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, listOf("กำลังทดสอบ Broker Dry-Run (Non-Executing)..."))
+                    runBrokerDryRun()
+                }
+
+                is ParsedTerminalCommand.ListAssets -> {
+                    val lines = listOf("สินทรัพย์ที่รองรับ (${SUPPORTED_INSTRUMENTS.size} รายการ):") +
+                        SUPPORTED_INSTRUMENTS.map { spec ->
+                            val marker = if (spec.symbol == term.selectedInstrument) "*" else " "
+                            "$marker ${spec.symbol} [${spec.category}] • Payout ${(spec.payoutRate * 100).toInt()}%"
+                        }
+                    appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, lines)
+                }
+
+                is ParsedTerminalCommand.SetAsset -> {
+                    selectInstrument(parsed.symbol)
+                    appendCommandLog(
+                        safeCommandText,
+                        TerminalCommandStatus.SUCCESS,
+                        listOf("เปลี่ยนสินทรัพย์เป็น ${parsed.symbol} และรีเฟรชสตรีมข้อมูลแล้ว")
+                    )
+                }
+
+                is ParsedTerminalCommand.SetTimeframe -> {
+                    selectTimeframe(parsed.timeframe)
+                    appendCommandLog(
+                        safeCommandText,
+                        TerminalCommandStatus.SUCCESS,
+                        listOf("เปลี่ยน Timeframe เป็น ${parsed.timeframe.code} (Expiry ${parsed.timeframe.defaultExpirySec}s)")
+                    )
+                }
+
+                is ParsedTerminalCommand.SetInvestmentMode -> {
+                    selectTradingInvestmentMode(parsed.mode)
+                    appendCommandLog(
+                        safeCommandText,
+                        TerminalCommandStatus.SUCCESS,
+                        listOf("เปลี่ยนโหมดลงทุนเป็น ${parsed.mode.labelTh}")
+                    )
+                }
+
+                is ParsedTerminalCommand.Analyze -> {
+                    val snap = term.technicalSnapshot
+                    if (snap == null) {
+                        appendCommandLog(safeCommandText, TerminalCommandStatus.WARNING, listOf("ยังไม่มีข้อมูลแท่งเทียนเพียงพอสำหรับวิเคราะห์ (รอสักครู่)"))
+                    } else {
+                        val mtf = term.mtfReport
+                        val vwapStr = if (snap.vwapReliable) formatPrice(snap.vwap) else "N/A"
+                        appendCommandLog(
+                            safeCommandText,
+                            TerminalCommandStatus.INFO,
+                            listOf(
+                                "=== Technical Analysis: ${term.selectedInstrument} (${term.selectedTimeframe.code}) ===",
+                                "Regime: ${snap.regime.labelTh} | Pattern: ${snap.candlestickPattern} | ATR Vol: ${format2(snap.volatilityPct)}%",
+                                "RSI(14): ${format2(snap.rsi)} | MACD Hist: ${String.format("%.5f", snap.macdHistogram)} | ADX: ${format2(snap.adx)} (+${format2(snap.plusDi)}/-${format2(snap.minusDi)})",
+                                "EMA ${strategy.emaFast}/${strategy.emaSlow}: ${formatPrice(snap.emaFast)} / ${formatPrice(snap.emaSlow)} | Stoch: ${format2(snap.stochasticK)}/${format2(snap.stochasticD)}",
+                                "BB Upper/Lower: ${formatPrice(snap.bbUpper)} / ${formatPrice(snap.bbLower)} | VWAP: $vwapStr",
+                                "Support: ${formatPrice(snap.supportLevel)} | Resistance: ${formatPrice(snap.resistanceLevel)}",
+                                "MTF Alignment: ${mtf?.alignmentState?.labelTh ?: "N/A"} (Score ${mtf?.alignmentScore ?: 0}%)"
+                            )
+                        )
+                    }
+                }
+
+                is ParsedTerminalCommand.Signal -> {
+                    val sig = term.signalAnalysis
+                    if (sig == null) {
+                        appendCommandLog(safeCommandText, TerminalCommandStatus.WARNING, listOf("กำลังประมวลผลสัญญาณ AI..."))
+                    } else {
+                        val out = mutableListOf(
+                            "=== AI Signal: ${sig.instrument} (${sig.timeframe}) ===",
+                            "Decision: ${sig.direction.name} | Win Prob: ${(sig.calibratedProbability * 100).toInt()}% | Confidence: ${sig.confidenceScore}%",
+                            "Source: ${sig.sourceLabel} | Regime: ${sig.regime.labelTh}",
+                            "Risk: ${sig.riskAssessment}"
+                        )
+                        if (sig.supportingEvidence.isNotEmpty()) {
+                            out.add("Supporting: ${sig.supportingEvidence.take(3).joinToString(" ; ")}")
+                        }
+                        if (sig.contradictingEvidence.isNotEmpty()) {
+                            out.add("Contradicting: ${sig.contradictingEvidence.take(2).joinToString(" ; ")}")
+                        }
+                        appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, out)
+                    }
+                }
+
+                is ParsedTerminalCommand.PlaceOrder -> {
+                    if (policy.emergencyStopped) {
+                        appendCommandLog(
+                            safeCommandText,
+                            TerminalCommandStatus.ERROR,
+                            listOf("ถูกปฏิเสธโดย Risk Gate: Emergency Kill Stop กำลังทำงาน (พิมพ์ 'resume' เพื่อปลดล็อก)")
+                        )
+                        return@launch
+                    }
+                    if (term.isOrderInFlight) {
+                        appendCommandLog(
+                            safeCommandText,
+                            TerminalCommandStatus.WARNING,
+                            listOf("มีคำสั่งกำลังส่งเข้า Pipeline อยู่แล้ว (${term.executionStage.titleTh})")
+                        )
+                        return@launch
+                    }
+                    val targetAmount = parsed.amountOverride ?: strategy.tradeAmount
+                    if (targetAmount > policy.maxTradeAmount) {
+                        appendCommandLog(
+                            safeCommandText,
+                            TerminalCommandStatus.ERROR,
+                            listOf("Risk Gate ปฏิเสธ: วงเงิน $${format2(targetAmount)} เกินเพดานสูงสุด $${format2(policy.maxTradeAmount)} ต่อไม้")
+                        )
+                        return@launch
+                    }
+                    val dirLabel = parsed.direction?.name ?: "AI AUTO (${term.signalAnalysis?.direction?.name ?: "EVAL"})"
+                    appendCommandLog(
+                        safeCommandText,
+                        TerminalCommandStatus.SUCCESS,
+                        listOf("ส่งคำสั่ง $dirLabel สำหรับ ${term.selectedInstrument} ($${format2(targetAmount)}) เข้า 11-Stage Execution Pipeline (SIM/Practice)")
+                    )
+                    executeManualOrder(requestedDirection = parsed.direction, stakeOverride = parsed.amountOverride)
+                }
+
+                is ParsedTerminalCommand.SetStake -> {
+                    if (parsed.amount > policy.maxTradeAmount) {
+                        appendCommandLog(
+                            safeCommandText,
+                            TerminalCommandStatus.ERROR,
+                            listOf("Risk Gate ปฏิเสธ: วงเงิน $${format2(parsed.amount)} เกิน maxTradeAmount ($${format2(policy.maxTradeAmount)})")
+                        )
+                    } else {
+                        val updated = activeStrategy().copy(tradeAmount = parsed.amount)
+                        saveStrategyConfig(updated)
+                        appendCommandLog(
+                            safeCommandText,
+                            TerminalCommandStatus.SUCCESS,
+                            listOf("ตั้งค่าเงินลงทุนต่อไม้เป็น $${format2(parsed.amount)} ลง SQLite แล้ว")
+                        )
+                    }
+                }
+
+                is ParsedTerminalCommand.AutoTrade -> {
+                    when (parsed.action) {
+                        "on", "enable", "true" -> {
+                            if (policy.emergencyStopped) {
+                                appendCommandLog(
+                                    safeCommandText,
+                                    TerminalCommandStatus.ERROR,
+                                    listOf("ไม่สามารถเปิด Auto-Trade ได้ขณะ Emergency Stop ทำงาน (พิมพ์ 'resume' ก่อน)")
+                                )
+                            } else {
+                                toggleAutoTrade(true)
+                                appendCommandLog(
+                                    safeCommandText,
+                                    TerminalCommandStatus.SUCCESS,
+                                    listOf("เปิด Auto-Trading (SIMULATION / Practice เท่านั้น) ผ่าน Risk Gate แล้ว")
+                                )
+                            }
+                        }
+                        "off", "disable", "false" -> {
+                            toggleAutoTrade(false)
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, listOf("ปิด Auto-Trading แล้ว"))
+                        }
+                        else -> {
+                            appendCommandLog(
+                                safeCommandText,
+                                TerminalCommandStatus.INFO,
+                                listOf("Auto-Trading: ${if (policy.autoTradeEnabled) "ON" else "OFF"} | Emergency Stop: ${if (policy.emergencyStopped) "ACTIVE" else "CLEAR"}")
+                            )
+                        }
+                    }
+                }
+
+                is ParsedTerminalCommand.Reconcile -> {
+                    reconcileBackendOrders(parsed.orderId)
+                    appendCommandLog(
+                        safeCommandText,
+                        TerminalCommandStatus.INFO,
+                        listOf("กำลังรัน Order Reconciliation${parsed.orderId?.let { " สำหรับ #$it" } ?: ""}...")
+                    )
+                }
+
+                is ParsedTerminalCommand.StrategyCmd -> {
+                    val arg = parsed.arg?.trim()
+                    val report = term.strategyReport ?: LocalStrategySelectorEngine.evaluate(
+                        candles = term.candles,
+                        currentRegime = term.technicalSnapshot?.regime ?: MarketRegime.SIDEWAYS,
+                        settledTrades = currentTrades(),
+                        autoSelect = term.autoSelectStrategy,
+                        pinnedStrategyId = term.pinnedStrategyId
+                    )
+                    if (arg.isNullOrBlank() || arg.equals("list", ignoreCase = true)) {
+                        val lines = listOf(
+                            "=== AI Strategy Selector (${if (report.autoSelected) "AUTO" else "PINNED"} • Regime: ${report.currentRegime.labelTh}) ==="
+                        ) + report.strategies.map { m ->
+                            val activeTag = if (m.selected) "[ACTIVE] " else ""
+                            "$activeTag${m.strategyId} (${m.name}) • Win ${format2(m.winRate)}% • PF ${format2(m.profitFactor)} • EV ${String.format("%+.2f", m.expectedValue)}"
+                        }
+                        appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, lines)
+                    } else if (arg.equals("auto", ignoreCase = true)) {
+                        selectStrategyModule(null, true)
+                        appendCommandLog(safeCommandText, TerminalCommandStatus.SUCCESS, listOf("เปิดโหมดเลือกกลยุทธ์อัตโนมัติตาม Market Regime แล้ว"))
+                    } else {
+                        val match = report.strategies.firstOrNull {
+                            it.strategyId.equals(arg, ignoreCase = true) ||
+                                it.strategyId.contains(arg, ignoreCase = true) ||
+                                it.name.contains(arg, ignoreCase = true)
+                        }
+                        if (match == null) {
+                            appendCommandLog(
+                                safeCommandText,
+                                TerminalCommandStatus.ERROR,
+                                listOf("ไม่พบกลยุทธ์ '$arg' • พิมพ์ 'strategy list' เพื่อดู ID ทั้ง 8 โมดูล")
+                            )
+                        } else {
+                            selectStrategyModule(match.strategyId, false)
+                            appendCommandLog(
+                                safeCommandText,
+                                TerminalCommandStatus.SUCCESS,
+                                listOf("สลับกลยุทธ์เป็น '${match.name}' (${match.strategyId}) แล้ว")
+                            )
+                        }
+                    }
+                }
+
+                is ParsedTerminalCommand.MlCmd -> {
+                    val models = selectableMlModels.value
+                    when (parsed.subCommand) {
+                        "list" -> {
+                            val lines = listOf("ML Models (${models.size} โมดูล):") +
+                                models.map { m ->
+                                    val tag = if (m.modelId == selectedMlModelId.value || m.isSelected) "[ACTIVE] " else ""
+                                    "$tag${m.modelId} • ${m.displayName} (${m.origin.label}) • Acc ${(m.accuracy * 100).toInt()}% • Brier ${String.format("%.3f", m.brierScore)}"
+                                }
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, lines)
+                        }
+                        "use", "select" -> {
+                            val target = parsed.arg
+                            val match = if (target.isNullOrBlank()) null else models.firstOrNull {
+                                it.modelId.equals(target, ignoreCase = true) ||
+                                    it.modelId.contains(target, ignoreCase = true) ||
+                                    it.displayName.contains(target, ignoreCase = true)
+                            }
+                            if (match == null) {
+                                appendCommandLog(safeCommandText, TerminalCommandStatus.ERROR, listOf("ไม่พบ ML Model '${target.orEmpty()}' • พิมพ์ 'ml list' เพื่อดูรายการ"))
+                            } else {
+                                selectActiveMlModel(match.modelId)
+                                appendCommandLog(safeCommandText, TerminalCommandStatus.SUCCESS, listOf("เลือกโมเดล ML: ${match.displayName} (${match.modelId}) แล้ว"))
+                            }
+                        }
+                        "train" -> {
+                            val algo = parsed.arg ?: "gradient_boosting"
+                            trainMlModel(algo)
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, listOf("สั่งเทรนโมเดล ML ($algo) บน Backend แล้ว"))
+                        }
+                        "drift" -> {
+                            val targetId = parsed.arg ?: _activeMlModel.value?.modelId ?: selectedMlModelId.value
+                            checkMlModelDrift(targetId)
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, listOf("กำลังตรวจสอบ Model Drift สำหรับ '$targetId'..."))
+                        }
+                        else -> {
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.ERROR, listOf("ใช้: ml list | ml use <id> | ml train <algo> | ml drift <id>"))
+                        }
+                    }
+                }
+
+                is ParsedTerminalCommand.BacktestCmd -> {
+                    val stratId = parsed.strategyId ?: term.strategyReport?.selectedStrategyId ?: "regime_adaptive"
+                    val tf = parsed.timeframe ?: term.selectedTimeframe
+                    val stake = parsed.stakeAmount ?: strategy.tradeAmount
+                    appendCommandLog(
+                        safeCommandText,
+                        TerminalCommandStatus.INFO,
+                        listOf("กำลังรัน Walk-Forward Backtest ($stratId • ${term.selectedInstrument} • ${tf.code} • $${format2(stake)})...")
+                    )
+                    runWalkForwardBacktest(
+                        instrument = term.selectedInstrument,
+                        timeframe = tf,
+                        strategyId = stratId,
+                        stakeAmount = stake
+                    )
+                }
+
+                is ParsedTerminalCommand.RiskCmd -> {
+                    if (parsed.subCommand == "status") {
+                        appendCommandLog(
+                            safeCommandText,
+                            TerminalCommandStatus.INFO,
+                            listOf(
+                                "=== Independent Risk Guardrails ===",
+                                "Emergency Stop: ${if (policy.emergencyStopped) "ACTIVE (ALL ORDERS BLOCKED)" else "CLEAR"}",
+                                "Max Trade: $${format2(policy.maxTradeAmount)} | Max Daily Loss: $${format2(policy.maxDailyLoss)}",
+                                "Max Consecutive Losses: ${policy.maxConsecutiveLosses} | Max Daily Trades: ${policy.maxDailyTrades}",
+                                "Max Exposure: $${format2(policy.maxPortfolioExposure)} | Cooldown: ${policy.cooldownMinutes}m",
+                                "Remaining Budget: $${format2(term.riskValidation.remainingLossBudget)} | Remaining Trades: ${term.riskValidation.remainingDailyTrades}"
+                            )
+                        )
+                    } else {
+                        val key = parsed.key.orEmpty()
+                        val v = parsed.value ?: 0.0
+                        val updated = when (key) {
+                            "max_trade", "max_amount" -> policy.copy(maxTradeAmount = v.coerceIn(5.0, 2000.0))
+                            "max_loss", "daily_loss" -> policy.copy(maxDailyLoss = v.coerceIn(25.0, 10000.0))
+                            "max_consec", "consec" -> policy.copy(maxConsecutiveLosses = v.toInt().coerceIn(1, 15))
+                            "max_trades", "daily_trades" -> policy.copy(maxDailyTrades = v.toInt().coerceIn(1, 200))
+                            "max_exposure", "exposure" -> policy.copy(maxPortfolioExposure = v.coerceIn(25.0, 20000.0))
+                            "cooldown" -> policy.copy(cooldownMinutes = v.toInt().coerceIn(0, 180))
+                            else -> null
+                        }
+                        if (updated == null) {
+                            appendCommandLog(
+                                safeCommandText,
+                                TerminalCommandStatus.ERROR,
+                                listOf("ไม่รู้จักคีย์ '$key' • รองรับ: max_trade, max_loss, max_consec, max_trades, max_exposure, cooldown")
+                            )
+                        } else {
+                            saveRiskPolicyConfig(updated)
+                            appendCommandLog(
+                                safeCommandText,
+                                TerminalCommandStatus.SUCCESS,
+                                listOf("อัปเดต Risk Policy '$key' = $v ลง SQLite แล้ว")
+                            )
+                        }
+                    }
+                }
+
+                is ParsedTerminalCommand.EmergencyStop -> {
+                    triggerEmergencyStop()
+                    appendCommandLog(
+                        safeCommandText,
+                        TerminalCommandStatus.WARNING,
+                        listOf("EMERGENCY KILL STOP เปิดใช้งานแล้ว — ระงับคำสั่งซื้อขายและปิด Auto-Trade ทันที")
+                    )
+                }
+
+                is ParsedTerminalCommand.ResumeTrading -> {
+                    resetEmergencyStop()
+                    appendCommandLog(
+                        safeCommandText,
+                        TerminalCommandStatus.SUCCESS,
+                        listOf("ปลดล็อก Emergency Stop แล้ว (Auto-Trade ยังปิดเพื่อความปลอดภัย)")
+                    )
+                }
+
+                is ParsedTerminalCommand.Balance -> {
+                    syncPracticeBalance()
+                    appendCommandLog(
+                        safeCommandText,
+                        TerminalCommandStatus.INFO,
+                        listOf("Practice/Sim Balance: ${session.currency} ${format2(currentBalance())} (Mode: ${mode.name}) — กำลังซิงค์กับ Broker...")
+                    )
+                }
+
+                is ParsedTerminalCommand.Sync -> {
+                    syncPracticeBalance()
+                    testBackendConnection()
+                    appendCommandLog(
+                        safeCommandText,
+                        TerminalCommandStatus.INFO,
+                        listOf("กำลังซิงค์ยอด Practice Balance และตรวจสอบสถานะ Backend/WebSocket...")
+                    )
+                }
+
+                is ParsedTerminalCommand.Journal -> {
+                    val summary = todaySummary()
+                    val trades = currentTrades().take(parsed.limit)
+                    val out = mutableListOf(
+                        "=== Daily P&L & Trade Journal ===",
+                        "Today: ${summary?.totalTrades ?: 0} trades (${summary?.wins ?: 0}W/${summary?.losses ?: 0}L) • Net PnL ${String.format("%+.2f", summary?.netPnl ?: 0.0)}"
+                    )
+                    if (trades.isEmpty()) {
+                        out.add("ยังไม่มีรายการเทรดใน SQLite")
+                    } else {
+                        trades.forEach { t ->
+                            out.add("${t.instrument} ${t.direction} $${format2(t.amount)} [${t.status}] PnL ${String.format("%+.2f", t.pnl)} (${t.mode})")
+                        }
+                    }
+                    appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, out)
+                }
+
+                is ParsedTerminalCommand.ReplayCmd -> {
+                    when (parsed.action) {
+                        "start" -> {
+                            startReplayMode()
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.SUCCESS, listOf("เริ่มโหมด Simulator Replay (Zero Look-Ahead) แล้ว"))
+                        }
+                        "step" -> {
+                            stepReplay(parsed.steps)
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, listOf("ขยับ Simulator Replay ไปข้างหน้า ${parsed.steps} แท่ง"))
+                        }
+                        "reset" -> {
+                            resetReplay()
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, listOf("รีเซ็ต Simulator Replay กลับจุดเริ่มต้นแล้ว"))
+                        }
+                        else -> {
+                            exitReplayMode()
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, listOf("ออกจากโหมด Simulator Replay และกลับสู่ Live Stream แล้ว"))
+                        }
+                    }
+                }
+
+                is ParsedTerminalCommand.NotifyCmd -> {
+                    sendLocalNotificationTest()
+                    sendTelegramTest()
+                    appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, listOf("ส่งคำสั่งทดสอบ Notification & Telegram Alert แล้ว"))
+                }
+
+                is ParsedTerminalCommand.ExecModeCmd -> {
+                    when (parsed.mode) {
+                        "status" -> appendCommandLog(
+                            safeCommandText,
+                            TerminalCommandStatus.INFO,
+                            listOf("Execution Mode ปัจจุบัน: ${mode.name} • Live Readiness: ${if (liveReadinessReport.value.prerequisitesReady) "READY" else "LOCKED"}")
+                        )
+                        "simulation", "sim" -> {
+                            switchExecutionMode(ExecutionMode.SIMULATION)
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.SUCCESS, listOf("สลับโหมดเป็น SIMULATION (Practice) แล้ว"))
+                        }
+                        "demo" -> {
+                            switchExecutionMode(ExecutionMode.DEMO)
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.SUCCESS, listOf("สลับโหมดเป็น DEMO แล้ว"))
+                        }
+                        "live" -> {
+                            val readiness = liveReadinessReport.value
+                            val reason = readiness.blockingReasons.firstOrNull()
+                                ?: "ต้องยืนยัน 2 ขั้นตอนในหน้า Connect -> Live Readiness Gate"
+                            appendCommandLog(
+                                safeCommandText,
+                                TerminalCommandStatus.WARNING,
+                                listOf(
+                                    "LIVE Mode ถูกป้องกันจากการเปิดใช้งานผ่าน Command Line เพื่อความปลอดภัย",
+                                    "สถานะ: $reason"
+                                )
+                            )
+                        }
+                        else -> {
+                            appendCommandLog(safeCommandText, TerminalCommandStatus.ERROR, listOf("ใช้: execmode <status|simulation|demo|live>"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun appendCommandLog(
+        commandText: String,
+        status: TerminalCommandStatus,
+        lines: List<String>
+    ) {
+        val entry = TerminalCommandLogEntry(
+            id = "cmd_${UUID.randomUUID().toString().take(8)}",
+            timestampMillis = System.currentTimeMillis(),
+            commandText = commandText,
+            status = status,
+            lines = lines
+        )
+        _terminalState.update { state ->
+            state.copy(commandLogs = (state.commandLogs + entry).takeLast(40))
+        }
+    }
 
     override fun onCleared() {
         super.onCleared()

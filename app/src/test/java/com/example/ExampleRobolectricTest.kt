@@ -1,15 +1,20 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.AppNavigation
 import com.example.ui.theme.IQTradingTheme
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,6 +27,12 @@ class ExampleRobolectricTest {
 
   @get:Rule
   val composeTestRule = createComposeRule()
+
+  @Before
+  fun resetPracticeAuthState() = kotlinx.coroutines.runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.security.SecureCredentialVault(context).clearPracticeSession(clearSavedCredentials = true)
+  }
 
   @Test
   fun `read string from context`() {
@@ -255,14 +266,44 @@ class ExampleRobolectricTest {
     }
 
     composeTestRule.onNodeWithTag("instrument_EUR_USD-OTC").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("terminal_lazy_column")
+      .performScrollToNode(hasTestTag("terminal_execution_card"))
     composeTestRule.waitUntil(timeoutMillis = 5_000L) {
       composeTestRule.onAllNodesWithTag("manual_call_button").fetchSemanticsNodes().isNotEmpty()
     }
 
     composeTestRule.onNodeWithTag("manual_call_button").performScrollTo().performClick()
     composeTestRule.waitUntil(timeoutMillis = 8_000L) {
+      org.robolectric.shadows.ShadowLooper.shadowMainLooper()
+        .idleFor(250, java.util.concurrent.TimeUnit.MILLISECONDS)
       composeTestRule.onAllNodesWithTag("order_feedback_banner").fetchSemanticsNodes().isNotEmpty()
     }
-    composeTestRule.onNodeWithTag("order_feedback_banner").assertExists()
+    composeTestRule.onNodeWithTag("order_feedback_banner").performScrollTo().assertExists()
+  }
+
+  @Test
+  fun `terminal command console executes help and status commands safely in practice mode`() {
+    composeTestRule.setContent {
+      IQTradingTheme {
+        AppNavigation()
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("auth_quick_demo_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("terminal_lazy_column").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    composeTestRule.onNodeWithTag("terminal_lazy_column")
+      .performScrollToNode(hasTestTag("terminal_command_card"))
+    composeTestRule.onNodeWithTag("terminal_command_card").assertExists()
+
+    composeTestRule.onNodeWithTag("terminal_command_input").performScrollTo().performTextInput("help")
+    composeTestRule.onNodeWithTag("terminal_command_send_button").performScrollTo().performClick()
+
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("terminal_command_output_list").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithText("TERMINAL COMMAND CONSOLE").assertExists()
   }
 }

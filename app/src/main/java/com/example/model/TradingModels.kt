@@ -727,4 +727,34 @@ data class SelectableMlModel(
     val description: String = ""
 )
 
+enum class TerminalCommandCategory(val label: String) {
+    SYSTEM("System"),
+    MARKET("Market & AI"),
+    TRADING("Trading"),
+    STRATEGY("Strategy & ML"),
+    RISK("Risk Guard"),
+    ACCOUNT("Account & Journal")
+}
 
+enum class TerminalCommandStatus {
+    INFO,
+    SUCCESS,
+    WARNING,
+    ERROR
+}
+
+data class TerminalCommandSpec(
+    val command: String,
+    val aliases: List<String> = emptyList(),
+    val syntax: String,
+    val description: String,
+    val category: TerminalCommandCategory
+)
+
+data class TerminalCommandLogEntry(
+    val id: String,
+    val timestampMillis: Long,
+    val commandText: String,
+    val status: TerminalCommandStatus,
+    val lines: List<String>
+)

@@ -351,7 +351,7 @@ private fun LocalTradingShell(
                                 onSelectTimeframe = viewModel::selectTimeframe,
                                 onSelectTradingInvestmentMode = viewModel::selectTradingInvestmentMode,
                                 onToggleAutoTrade = viewModel::toggleAutoTrade,
-                                onManualTrade = viewModel::executeManualOrder,
+                                onManualTrade = { dir -> viewModel.executeManualOrder(dir) },
                                 onEmergencyStop = viewModel::triggerEmergencyStop,
                                 onResetEmergencyStop = viewModel::resetEmergencyStop,
                                 onStartReplay = viewModel::startReplayMode,
@@ -361,7 +361,9 @@ private fun LocalTradingShell(
                                 onReconcileOrders = { viewModel.reconcileBackendOrders() },
                                 selectableMlModels = selectableMlModels,
                                 selectedMlModelId = selectedMlModelId,
-                                onSelectMlModel = viewModel::selectActiveMlModel
+                                onSelectMlModel = viewModel::selectActiveMlModel,
+                                onExecuteTerminalCommand = viewModel::executeTerminalCommand,
+                                onClearTerminalConsole = viewModel::clearTerminalConsole
                             )
                         }
                         composable(NavRoutes.STRATEGY) {

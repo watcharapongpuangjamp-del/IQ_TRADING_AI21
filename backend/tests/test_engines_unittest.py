@@ -1243,6 +1243,31 @@ class TestPurePythonEngines(unittest.TestCase):
 
             test_engine.dispose()
 
+    def test_terminal_commands_registry_and_parser(self):
+        from app.engines.terminal_commands import (
+            COMMAND_CATALOG,
+            parse_terminal_command,
+            resolve_asset_symbol,
+        )
+
+        self.assertGreaterEqual(len(COMMAND_CATALOG), 25)
+        self.assertEqual(resolve_asset_symbol("eurusd-otc"), "EUR/USD-OTC")
+        self.assertEqual(resolve_asset_symbol("btcusd"), "BTC/USD")
+        self.assertIsNone(resolve_asset_symbol("INVALID/ASSET"))
+
+        buy_parsed = parse_terminal_command("/buy 25")
+        self.assertTrue(buy_parsed.valid)
+        self.assertEqual(buy_parsed.name, "call")
+        self.assertEqual(buy_parsed.args, ["25"])
+
+        stop_parsed = parse_terminal_command("kill")
+        self.assertTrue(stop_parsed.valid)
+        self.assertEqual(stop_parsed.name, "stop")
+
+        invalid_parsed = parse_terminal_command("unknown_cmd arg1")
+        self.assertFalse(invalid_parsed.valid)
+        self.assertIn("Unknown command", invalid_parsed.error or "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -71,6 +71,7 @@ import com.example.model.UserProfile
 import com.example.ui.components.CandlestickChartPanel
 import com.example.ui.components.MultiTimeframeIntelligenceCard
 import com.example.ui.components.SimulatorReplayBarCard
+import com.example.ui.components.TerminalCommandConsoleCard
 import com.example.ui.theme.LocalTradingColors
 import com.example.viewmodel.TerminalUiState
 
@@ -96,6 +97,8 @@ fun TerminalScreen(
     selectableMlModels: List<SelectableMlModel> = LocalMlModelEngine.BUILTIN_MODELS,
     selectedMlModelId: String = LocalMlModelEngine.MODEL_XGB_ENSEMBLE,
     onSelectMlModel: (String) -> Unit = {},
+    onExecuteTerminalCommand: (String) -> Unit = {},
+    onClearTerminalConsole: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
@@ -139,7 +142,9 @@ fun TerminalScreen(
     }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("terminal_lazy_column"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -751,7 +756,9 @@ fun TerminalScreen(
                     1.dp,
                     if (risk.allowed) tradingColors.cardBorder else tradingColors.bearish.copy(alpha = 0.55f)
                 ),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("terminal_execution_card")
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -957,6 +964,17 @@ fun TerminalScreen(
                     }
                 }
             }
+        }
+
+        // 6. Full Terminal Command Console (CLI System)
+        item {
+            TerminalCommandConsoleCard(
+                instrument = terminalState.selectedInstrument,
+                commandLogs = terminalState.commandLogs,
+                commandHistory = terminalState.commandHistory,
+                onExecuteCommand = onExecuteTerminalCommand,
+                onClearConsole = onClearTerminalConsole
+            )
         }
     }
 }

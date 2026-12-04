@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hmac
 import re
 import time
+import uuid
 from typing import Dict, List
 
 from dataclasses import asdict, replace
@@ -13,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
+from app.domain import TradeDirection
 from app.connectors.http_broker import HttpBrokerConnector
 from app.connectors.iqoption_broker import (
     IQOptionAuthError,
@@ -38,6 +40,11 @@ from app.engines.replay_engine import SimulatorReplayEngine
 from app.engines.signal_engine import AISignalEngine
 from app.engines.strategy_engine import StrategySelectionEngine
 from app.engines.technical_analysis import TechnicalAnalysisEngine
+from app.engines.terminal_commands import (
+    COMMAND_CATALOG as TERMINAL_COMMAND_CATALOG,
+    parse_terminal_command,
+    resolve_asset_symbol,
+)
 from app.ml.inference import MLSignalInferenceService
 from app.ml.registry import ModelRegistryService
 from app.ml.trainer import ModelTrainer, ValidationGatePolicy
@@ -79,6 +86,9 @@ from app.schemas import (
     StrategyParameters,
     StrategySelectionReportSchema,
     SystemDiagnosticsResponse,
+    TerminalCommandExecuteRequest,
+    TerminalCommandExecuteResponse,
+    TerminalCommandSpecSchema,
     TradingPerformanceResponse,
     TradingStateResponse,
     TrainModelRequest,
@@ -1272,6 +1282,241 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             session_id="",
             status_detail="Signed out of Practice Broker session; reverted to local SimulationConnector.",
             checked_at=datetime.now(timezone.utc),
+        )
+
+    @application.get(
+        "/api/v1/terminal/commands",
+        response_model=List[TerminalCommandSpecSchema],
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Terminal Commands"],
+    )
+    async def list_terminal_commands() -> List[TerminalCommandSpecSchema]:
+        return [
+            TerminalCommandSpecSchema(
+                command=s.command,
+                aliases=s.aliases,
+                syntax=s.syntax,
+                description=s.description,
+                category=s.category,
+            )
+            for s in TERMINAL_COMMAND_CATALOG
+        ]
+
+    @application.post(
+        "/api/v1/terminal/execute",
+        response_model=TerminalCommandExecuteResponse,
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Terminal Commands"],
+    )
+    async def execute_terminal_command(
+        payload: TerminalCommandExecuteRequest,
+        db: Session = Depends(get_db),
+    ) -> TerminalCommandExecuteResponse:
+        parsed = parse_terminal_command(payload.command)
+        now_utc = datetime.now(timezone.utc)
+        if not parsed.valid:
+            return TerminalCommandExecuteResponse(
+                command=payload.command,
+                canonical_command=parsed.name,
+                status="ERROR",
+                lines=[parsed.error or "Invalid command."],
+                executed_at=now_utc,
+            )
+
+        state = TradeExecutionEngine.get_or_create_state(db)
+        policy_row = db.get(RiskPolicyModel, 1)
+        if policy_row is None:
+            policy_row = RiskPolicyModel(id=1)
+            db.add(policy_row)
+            db.commit()
+
+        cmd = parsed.name
+        args = parsed.args
+
+        if cmd == "help":
+            if args:
+                topic = args[0].lower()
+                found = next((s for s in TERMINAL_COMMAND_CATALOG if s.command == topic or topic in s.aliases), None)
+                if found is None:
+                    return TerminalCommandExecuteResponse(
+                        command=payload.command,
+                        canonical_command=cmd,
+                        status="ERROR",
+                        lines=[f"Unknown command '{topic}'."],
+                        executed_at=now_utc,
+                    )
+                return TerminalCommandExecuteResponse(
+                    command=payload.command,
+                    canonical_command=cmd,
+                    status="INFO",
+                    lines=[f"[{found.category}] {found.syntax}", found.description],
+                    executed_at=now_utc,
+                )
+            lines = [f"Available Terminal Commands ({len(TERMINAL_COMMAND_CATALOG)}):"] + [
+                f"[{s.category}] {s.syntax} - {s.description}" for s in TERMINAL_COMMAND_CATALOG
+            ]
+            return TerminalCommandExecuteResponse(
+                command=payload.command,
+                canonical_command=cmd,
+                status="INFO",
+                lines=lines,
+                executed_at=now_utc,
+            )
+
+        if cmd == "status":
+            bal = await connector.get_balance()
+            return TerminalCommandExecuteResponse(
+                command=payload.command,
+                canonical_command=cmd,
+                status="INFO",
+                lines=[
+                    f"Connector: {connector.name} (Connected={connector.connected})",
+                    f"Mode: {state.execution_mode} | Balance: ${bal:,.2f}",
+                    f"Emergency Stop: {'ACTIVE' if policy_row.emergency_stopped else 'CLEAR'} | Auto-Trade: {'ON' if policy_row.auto_trade_enabled else 'OFF'}",
+                ],
+                executed_at=now_utc,
+            )
+
+        if cmd == "balance":
+            bal = await connector.get_balance()
+            return TerminalCommandExecuteResponse(
+                command=payload.command,
+                canonical_command=cmd,
+                status="INFO",
+                lines=[f"Practice/Sim Balance: ${bal:,.2f} (Mode={state.execution_mode})"],
+                executed_at=now_utc,
+            )
+
+        if cmd == "stop":
+            policy_row.emergency_stopped = True
+            policy_row.auto_trade_enabled = False
+            db.commit()
+            return TerminalCommandExecuteResponse(
+                command=payload.command,
+                canonical_command=cmd,
+                status="WARNING",
+                lines=["EMERGENCY STOP activated: all order execution blocked and auto-trade disabled."],
+                executed_at=now_utc,
+            )
+
+        if cmd == "resume":
+            policy_row.emergency_stopped = False
+            db.commit()
+            return TerminalCommandExecuteResponse(
+                command=payload.command,
+                canonical_command=cmd,
+                status="SUCCESS",
+                lines=["Emergency Stop cleared (auto-trade remains OFF for safety)."],
+                executed_at=now_utc,
+            )
+
+        if cmd == "asset" and args:
+            resolved = resolve_asset_symbol(args[0])
+            if resolved is None:
+                return TerminalCommandExecuteResponse(
+                    command=payload.command,
+                    canonical_command=cmd,
+                    status="ERROR",
+                    lines=[f"Unsupported asset '{args[0]}'."],
+                    executed_at=now_utc,
+                )
+            return TerminalCommandExecuteResponse(
+                command=payload.command,
+                canonical_command=cmd,
+                status="SUCCESS",
+                lines=[f"Resolved instrument: {resolved}"],
+                executed_at=now_utc,
+            )
+
+        if cmd in ("call", "put", "trade"):
+            if policy_row.emergency_stopped:
+                return TerminalCommandExecuteResponse(
+                    command=payload.command,
+                    canonical_command=cmd,
+                    status="ERROR",
+                    lines=["Rejected by Risk Gate: emergency_stopped is active."],
+                    executed_at=now_utc,
+                )
+            candles = await connector.get_candles(instrument=payload.instrument, timeframe=payload.timeframe, limit=60)
+            strat_cfg = StrategyParameters(instrument=payload.instrument, timeframe=payload.timeframe).to_domain()
+            if args:
+                try:
+                    stake = float(args[0].lstrip("$"))
+                    if stake <= 0:
+                        raise ValueError()
+                    strat_cfg = replace(strat_cfg, trade_amount=stake)
+                except ValueError:
+                    return TerminalCommandExecuteResponse(
+                        command=payload.command,
+                        canonical_command=cmd,
+                        status="ERROR",
+                        lines=[f"Invalid stake amount '{args[0]}'."],
+                        executed_at=now_utc,
+                    )
+            sig = AISignalEngine.generate_signal(candles, strat_cfg)
+            direction = TradeDirection.CALL if cmd == "call" else (TradeDirection.PUT if cmd == "put" else sig.direction)
+            if direction == TradeDirection.NO_TRADE:
+                return TerminalCommandExecuteResponse(
+                    command=payload.command,
+                    canonical_command=cmd,
+                    status="INFO",
+                    lines=["AI Signal returned NO_TRADE; order skipped safely."],
+                    executed_at=now_utc,
+                )
+            try:
+                order_res = await execution_engine.execute_order(
+                    db=db,
+                    instrument=payload.instrument,
+                    timeframe=payload.timeframe,
+                    direction=direction,
+                    amount=strat_cfg.trade_amount,
+                    expiry_seconds=strat_cfg.expiry_seconds,
+                    strategy_name=strat_cfg.name,
+                    market_regime=sig.regime.value,
+                    confidence_score=sig.confidence_score,
+                    calibrated_probability=sig.calibrated_probability,
+                    explanation=f"CLI command '{cmd}'",
+                    mode=ExecutionMode(state.execution_mode),
+                    allow_live_confirmed=False,
+                    idempotency_key=f"cli_{uuid.uuid4().hex[:12]}",
+                )
+                return TerminalCommandExecuteResponse(
+                    command=payload.command,
+                    canonical_command=cmd,
+                    status="SUCCESS",
+                    lines=[
+                        f"Order {order_res.order_id} ({direction.value} ${strat_cfg.trade_amount:.2f}): {order_res.lifecycle_state}",
+                        order_res.message or "Executed through Risk Gate.",
+                    ],
+                    executed_at=now_utc,
+                )
+            except (ExecutionValidationError, ExecutionAuthorizationError, ExecutionConnectorError) as exc:
+                return TerminalCommandExecuteResponse(
+                    command=payload.command,
+                    canonical_command=cmd,
+                    status="ERROR",
+                    lines=[f"Execution blocked/failed: {exc}"],
+                    executed_at=now_utc,
+                )
+
+        if cmd == "risk":
+            return TerminalCommandExecuteResponse(
+                command=payload.command,
+                canonical_command=cmd,
+                status="INFO",
+                lines=[
+                    f"Emergency Stop={policy_row.emergency_stopped} | MaxTrade=${policy_row.max_trade_amount:.2f} | MaxDailyLoss=${policy_row.max_daily_loss:.2f}",
+                    f"MaxConsecLosses={policy_row.max_consecutive_losses} | MaxDailyTrades={policy_row.max_daily_trades} | MaxExposure=${policy_row.max_portfolio_exposure:.2f}",
+                ],
+                executed_at=now_utc,
+            )
+
+        return TerminalCommandExecuteResponse(
+            command=payload.command,
+            canonical_command=cmd,
+            status="INFO",
+            lines=[f"Command '{cmd}' validated. Arguments: {args}"],
+            executed_at=now_utc,
         )
 
     @application.websocket("/ws/market/{instrument:path}")
