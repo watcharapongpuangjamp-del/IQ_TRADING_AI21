@@ -1570,21 +1570,46 @@ class TradingViewModel(
 
     fun refreshPaperPerformance() {
         viewModelScope.launch {
+            if (_isPaperPerformanceBusy.value) return@launch
             _isPaperPerformanceBusy.value = true
-            val baseUrl = integrationSettings.value.backendBaseUrl
-            if (!backendClient.isValidHttpUrl(baseUrl)) {
-                _paperPerformanceState.value = LocalUiState.Error("กรุณาตั้งค่า Backend URL ในหน้า Connect")
-                _isPaperPerformanceBusy.value = false
-                return@launch
-            }
-            backendClient.fetchPaperPerformance(baseUrl, credentialVault.getBackendToken(), recentLimit = 50)
-                .onSuccess { report -> _paperPerformanceState.value = LocalUiState.Success(report) }
-                .onFailure { error ->
+            try {
+                val baseUrl = integrationSettings.value.backendBaseUrl.trim()
+                if (!backendClient.isValidHttpUrl(baseUrl)) {
                     _paperPerformanceState.value = LocalUiState.Error(
-                        error.localizedMessage ?: "โหลด Paper Performance ไม่สำเร็จ"
+                        "ยังไม่ได้ตั้งค่า FastAPI REST Base URL: ไปที่ Connect > Connect & SQLite > FastAPI REST Base URL แล้วบันทึกการตั้งค่า"
                     )
+                    return@launch
                 }
-            _isPaperPerformanceBusy.value = false
+
+                _paperPerformanceState.value = LocalUiState.Loading
+                val result = backendClient.fetchPaperPerformance(
+                    baseUrl = baseUrl,
+                    bearerToken = credentialVault.getBackendToken(),
+                    recentLimit = 50
+                )
+                result.onSuccess { report ->
+                    if (report.is_broker_data) {
+                        _paperPerformanceState.value = LocalUiState.Error(
+                            "Backend ส่งข้อมูลที่ระบุว่าเป็น Broker Data มาใน Paper endpoint ระบบจึงปฏิเสธการแสดงผลเพื่อป้องกันการปะปนกับผลจำลอง"
+                        )
+                    } else {
+                        _paperPerformanceState.value = LocalUiState.Success(report)
+                    }
+                }.onFailure { error ->
+                    val detail = error.message.orEmpty()
+                    val httpCode = Regex("HTTP\\s+(\\d{3})", RegexOption.IGNORE_CASE)
+                        .find(detail)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    val message = when (httpCode) {
+                        401, 403 -> "Backend ปฏิเสธสิทธิ์ (HTTP $httpCode): ตรวจสอบ Backend Bearer Token ในหน้า Connect"
+                        404 -> "ไม่พบ Paper Performance API (HTTP 404): ตรวจสอบว่า Backend Deploy เวอร์ชันที่มี /api/v1/hybrid/paper/performance แล้ว"
+                        in 500..599 -> "Backend เกิดข้อผิดพลาด (HTTP $httpCode): ตรวจสอบ Log ของ FastAPI"
+                        else -> error.localizedMessage ?: "เชื่อมต่อ Paper Performance ไม่สำเร็จ ตรวจสอบ URL, เครือข่าย และ Backend"
+                    }
+                    _paperPerformanceState.value = LocalUiState.Error(message)
+                }
+            } finally {
+                _isPaperPerformanceBusy.value = false
+            }
         }
     }
 
