@@ -5,7 +5,7 @@ caller-supplied market observations and never submits or persists real orders.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
@@ -87,9 +87,9 @@ class PaperTradeSimulator:
         else:
             outcome = "LOSS"
             pnl = -trade.stake
-        result = PaperTrade(
-            **{**trade.__dict__, "status": "SETTLED", "exit_price": exit_price,
-               "settled_at": settled, "outcome": outcome, "pnl": pnl}
+        result = replace(
+            trade, status="SETTLED", exit_price=exit_price,
+            settled_at=settled, outcome=outcome, pnl=pnl,
         )
         self._trades[trade_id] = result
         return result
