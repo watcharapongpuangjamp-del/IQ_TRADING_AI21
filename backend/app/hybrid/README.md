@@ -255,3 +255,24 @@ route or connected to the Android P&L screen. The existing P&L screen reports th
 separate local trading repository/backend order data; it must not silently mix those
 records with this isolated hybrid paper ledger. API/database wiring and a dedicated UI
 surface require a later integration step with an explicit local database path.
+
+
+## Read-only FastAPI endpoint
+
+The backend exposes `GET /api/v1/hybrid/paper/performance` behind the existing Bearer
+authentication dependency. It reads only the isolated `PaperTradeSimulator` database and
+returns the dashboard projection; it does not create, settle, or submit trades. The optional
+`recent_limit` query parameter is bounded to 1..200.
+
+Configure the local ledger path with `HYBRID_PAPER_DATABASE_PATH` (default
+`./data/hybrid_paper_trades.sqlite3`). This database is intentionally separate from the
+legacy execution/order database configured by `DATABASE_URL`. Back up this file locally
+if durable paper-trading history is required. Do not point both databases at the same file.
+
+Example:
+`GET /api/v1/hybrid/paper/performance?recent_limit=50`
+
+The endpoint returns `source=LOCAL_SQLITE_PAPER_LEDGER` and `is_broker_data=false`.
+It must not be merged into the existing execution P&L totals without a deliberate,
+source-aware UI decision. It is read-only and does not expose a route for creating or
+settling paper trades yet.
