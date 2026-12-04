@@ -51,5 +51,11 @@ class EnsembleEngine:
         if agreement < self.minimum_agreement:
             return EnsembleResult(SignalAction.HOLD, 0.0, agreement, (), "INSUFFICIENT_AGREEMENT")
         contributors = tuple(v.strategy_id for v in directional if v.action == action)
-        confidence = (winning / sum(weights.get(v.strategy_id, 1.0) for v in directional)) * agreement
+        winning_votes = [v for v in directional if v.action == action]
+        winning_weight = sum(weights.get(v.strategy_id, 1.0) for v in winning_votes)
+        weighted_confidence = sum(
+            max(0.0, min(1.0, v.confidence)) * weights.get(v.strategy_id, 1.0)
+            for v in winning_votes
+        )
+        confidence = (weighted_confidence / winning_weight) * agreement
         return EnsembleResult(action, min(1.0, confidence), agreement, contributors, "WEIGHTED_VOTE")
