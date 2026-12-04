@@ -111,14 +111,20 @@ class SignalGateway:
         self, *, minimum_confidence: float = 0.55,
         maximum_signal_age_seconds: int = 30,
         maximum_signal_lifetime_seconds: int = 120,
+        maximum_feature_age_seconds: int = 120,
+        minimum_data_quality_score: int = 90,
     ) -> None:
         if not 0 <= minimum_confidence <= 1:
             raise ValueError("minimum_confidence must be in [0, 1]")
-        if maximum_signal_age_seconds <= 0 or maximum_signal_lifetime_seconds <= 0:
-            raise ValueError("Signal age and lifetime limits must be positive")
+        if maximum_signal_age_seconds <= 0 or maximum_signal_lifetime_seconds <= 0 or maximum_feature_age_seconds <= 0:
+            raise ValueError("Signal and feature age limits must be positive")
+        if not 0 <= minimum_data_quality_score <= 100:
+            raise ValueError("minimum_data_quality_score must be between 0 and 100")
         self.minimum_confidence = minimum_confidence
         self.maximum_signal_age_seconds = maximum_signal_age_seconds
         self.maximum_signal_lifetime_seconds = maximum_signal_lifetime_seconds
+        self.maximum_feature_age_seconds = maximum_feature_age_seconds
+        self.minimum_data_quality_score = minimum_data_quality_score
 
     def validate(self, signal: AISignal, features: FeatureSet, *, now: datetime | None = None) -> SignalValidation:
         observed = now or datetime.now(timezone.utc)
@@ -127,17 +133,27 @@ class SignalGateway:
             raise ValueError("now must be timezone-aware")
         observed = observed.astimezone(timezone.utc)
 
+        if not isinstance(signal.action, SignalAction):
+            reasons.append("INVALID_ACTION")
         if signal.provider != features.provider:
             reasons.append("PROVIDER_MISMATCH")
         if signal.asset_id != features.asset_id:
             reasons.append("ASSET_MISMATCH")
         if signal.timeframe_seconds != features.timeframe_seconds:
             reasons.append("TIMEFRAME_MISMATCH")
-        if signal.generated_at.tzinfo is None or signal.expires_at.tzinfo is None:
+        if signal.generated_at.tzinfo is None or signal.expires_at.tzinfo is None or features.generated_at.tzinfo is None:
             reasons.append("NAIVE_SIGNAL_TIMESTAMP")
         else:
             generated = signal.generated_at.astimezone(timezone.utc)
             expires = signal.expires_at.astimezone(timezone.utc)
+            feature_time = features.generated_at.astimezone(timezone.utc)
+            feature_age = (observed - feature_time).total_seconds()
+            if feature_age < 0:
+                reasons.append("FUTURE_FEATURES")
+            elif feature_age > self.maximum_feature_age_seconds:
+                reasons.append("STALE_FEATURES")
+            if generated < feature_time:
+                reasons.append("SIGNAL_PRECEDES_FEATURES")
             age = (observed - generated).total_seconds()
             lifetime = (expires - generated).total_seconds()
             if age < 0:
@@ -155,7 +171,7 @@ class SignalGateway:
             reasons.append("LOW_CONFIDENCE")
         if not signal.model_id.strip():
             reasons.append("MISSING_MODEL_ID")
-        if features.data_quality_score < 90:
+        if features.data_quality_score < self.minimum_data_quality_score:
             reasons.append("LOW_DATA_QUALITY")
         decision = SignalDecision.REJECTED if reasons else SignalDecision.ACCEPTED
         return SignalValidation(decision, tuple(dict.fromkeys(reasons)), signal)
