@@ -106,3 +106,42 @@ class DecisionDataset:
     def unlabeled_count(self) -> int:
         with self._connect() as db:
             return int(db.execute("SELECT COUNT(*) FROM decisions WHERE outcome IS NULL").fetchone()[0])
+
+
+    def load_training_examples(self, *, provider: str | None = None,
+                               asset_id: str | None = None,
+                               timeframe_seconds: int | None = None):
+        """Return only verified WIN/LOSS labels as supervised binary examples.
+
+        Direction is encoded as an input feature so the target means probability
+        that this historical proposed direction succeeded, not CALL-vs-PUT directly.
+        DRAW/EXPIRED/UNKNOWN and unlabeled rows are excluded.
+        """
+        from .training_pipeline import TrainingExample
+
+        clauses = ["outcome IN ('WIN', 'LOSS')", "action IN ('CALL', 'PUT')"]
+        params: list[object] = []
+        if provider is not None:
+            clauses.append("provider=?")
+            params.append(provider)
+        if asset_id is not None:
+            clauses.append("asset_id=?")
+            params.append(asset_id)
+        if timeframe_seconds is not None:
+            clauses.append("timeframe_seconds=?")
+            params.append(timeframe_seconds)
+        query = (
+            "SELECT action, feature_json, outcome FROM decisions WHERE "
+            + " AND ".join(clauses) + " ORDER BY created_at, decision_id"
+        )
+        with self._connect() as db:
+            rows = db.execute(query, params).fetchall()
+
+        examples = []
+        for row in rows:
+            payload = json.loads(row["feature_json"])
+            values = dict(payload["values"])
+            values["action_call"] = 1.0 if row["action"] == "CALL" else 0.0
+            values["action_put"] = 1.0 if row["action"] == "PUT" else 0.0
+            examples.append(TrainingExample(values, 1 if row["outcome"] == "WIN" else 0))
+        return tuple(examples)
