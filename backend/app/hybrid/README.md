@@ -158,3 +158,23 @@ return ratio (for example 0.80 means 80% net return on a winning stake), not a b
 This remains an experimental inference component: calibration quality, payout freshness,
 and out-of-sample performance must be measured before any paper-trading acceptance.
 It returns an `AISignal` only and has no broker/order dependency.
+
+
+## Probability calibration and directional inference
+
+`PlattCalibrator` fits a sigmoid mapping from raw classifier probabilities to calibrated
+outcome probabilities. Fit it only on a chronological calibration slice that was not used
+to train the base classifier. The fitted `PlattCalibration` is an explicit artifact; the
+directional service requires it rather than silently treating raw model scores as calibrated.
+
+`DirectionalInferenceService` evaluates the same market feature snapshot twice, once with
+the CALL action encoding and once with PUT. It estimates the historical success probability
+conditional on each proposed action, then computes binary-option expected value as
+`p * payout - (1 - p)`, where payout is the net profit ratio on a winning stake. It emits
+CALL or PUT only when the probability gap and expected-value gate pass; otherwise it emits
+HOLD. This is a signal-generation component only. It does not validate market-data freshness
+through `SignalGateway`, authorize a `TradeIntent`, or submit an order; callers must retain
+those separate gates.
+
+Calibration quality, temporal stability, and action-conditioned sample coverage still need
+out-of-sample evaluation. A calibrated probability is not proof of profitable execution.
