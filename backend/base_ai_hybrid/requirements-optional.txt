@@ -1,0 +1,3 @@
+# Install only for the selected provider; both adapters remain isolated.
+iqair==1.0.0
+iq-core==1.0.11
