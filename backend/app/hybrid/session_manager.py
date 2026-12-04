@@ -1,7 +1,8 @@
 """Single-session coordinator for the PRACTICE-only hybrid module.
 
-Only one provider adapter may own the IQ Option session at a time. Switching
-provider requires a completed disconnect; adapters never share client objects.
+Only one provider adapter may own the IQ Option session at a time. A failed
+connect or account verification triggers best-effort cleanup before the error
+is propagated. Adapters never share client objects.
 """
 from __future__ import annotations
 
@@ -29,10 +30,22 @@ class PracticeSessionManager:
                     f"Provider {self._active.provider_name} owns the session. "
                     "Disconnect it completely before selecting another provider."
                 )
-            await adapter.connect_practice(email, password)
-            verification = await adapter.verify_practice()
-            self._active = adapter
-            return verification
+
+            try:
+                await adapter.connect_practice(email, password)
+                verification = await adapter.verify_practice()
+                self._active = adapter
+                return verification
+            except BaseException:
+                # A connector may have opened a socket or authenticated before
+                # account verification failed. Never leave that partial session
+                # alive for the next provider attempt.
+                try:
+                    await adapter.disconnect()
+                except Exception:
+                    pass
+                self._active = None
+                raise
 
     async def disconnect(self) -> None:
         async with self._lock:
