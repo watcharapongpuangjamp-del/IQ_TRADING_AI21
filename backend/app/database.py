@@ -63,6 +63,11 @@ def ensure_schema_migrations(target_engine) -> None:
             if col_name not in mr_existing:
                 conn.execute(text(f"ALTER TABLE model_registry ADD COLUMN {col_name} {col_def}"))
 
+        rp_cols_res = conn.execute(text("PRAGMA table_info(risk_policy)")).fetchall()
+        rp_existing = {row[1] for row in rp_cols_res}
+        if "max_drawdown" not in rp_existing:
+            conn.execute(text("ALTER TABLE risk_policy ADD COLUMN max_drawdown FLOAT NOT NULL DEFAULT 350.0"))
+
 
 def get_db():
     db = SessionLocal()

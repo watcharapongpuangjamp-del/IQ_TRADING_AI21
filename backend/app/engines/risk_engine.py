@@ -29,6 +29,7 @@ class RiskManagementEngine:
         live_authorized: bool,
         last_loss_epoch_ms: Optional[int],
         now_ms: Optional[int] = None,
+        peak_drawdown: float = 0.0,
     ) -> RiskDecision:
         now = now_ms if now_ms is not None else int(time.time() * 1000)
         daily_loss = max(0.0, -net_pnl_today)
@@ -61,6 +62,14 @@ class RiskManagementEngine:
             return RiskDecision(
                 False,
                 f"Max daily loss limit reached (${daily_loss:.2f} / ${policy.max_daily_loss:.2f}).",
+                remaining_trades,
+                0.0,
+            )
+
+        if policy.max_drawdown > 0 and peak_drawdown >= policy.max_drawdown:
+            return RiskDecision(
+                False,
+                f"Max drawdown limit reached (${peak_drawdown:.2f} / ${policy.max_drawdown:.2f}).",
                 remaining_trades,
                 0.0,
             )

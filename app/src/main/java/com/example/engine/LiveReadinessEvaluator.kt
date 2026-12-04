@@ -35,12 +35,13 @@ object LiveReadinessEvaluator {
         val riskValid = !riskPolicy.emergencyStopped &&
             riskPolicy.maxTradeAmount > 0.0 &&
             riskPolicy.maxDailyLoss > 0.0 &&
+            riskPolicy.maxDrawdown > 0.0 &&
             riskPolicy.maxPortfolioExposure >= riskPolicy.maxTradeAmount &&
             riskPolicy.maxDailyTrades > 0
         val riskDetail = when {
             riskPolicy.emergencyStopped -> "Emergency Stop เปิดใช้งานอยู่ — ต้องปลดล็อกก่อน"
             !riskValid -> "ค่าเพดาน Risk Policy ไม่ถูกต้อง (ต้อง > 0 และ Exposure >= Stake)"
-            else -> "Risk caps พร้อม: สูงสุด $${riskPolicy.maxTradeAmount.toInt()}/ไม้, ขาดทุนสูงสุด $${riskPolicy.maxDailyLoss.toInt()}/วัน"
+            else -> "Risk caps พร้อม: สูงสุด $${riskPolicy.maxTradeAmount.toInt()}/ไม้, ขาดทุนสูงสุด $${riskPolicy.maxDailyLoss.toInt()}/วัน, Max DD $${riskPolicy.maxDrawdown.toInt()}"
         }
 
         val isHttpsBackend = settings.backendBaseUrl.trim().startsWith("https://", ignoreCase = true)

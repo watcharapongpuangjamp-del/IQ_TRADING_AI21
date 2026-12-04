@@ -58,6 +58,7 @@ class LiveReadinessEvaluator:
             and not policy.emergency_stopped
             and policy.max_trade_amount > 0
             and policy.max_daily_loss > 0
+            and getattr(policy, "max_drawdown", 350.0) > 0
             and policy.max_portfolio_exposure >= policy.max_trade_amount
             and policy.max_daily_trades > 0
         )
@@ -66,11 +67,12 @@ class LiveReadinessEvaluator:
         elif policy.emergency_stopped:
             risk_detail = "Emergency Stop is active — clear emergency stop first."
         elif not risk_valid:
-            risk_detail = "Risk caps invalid (exposure/amount/loss limits must be > 0)."
+            risk_detail = "Risk caps invalid (exposure/amount/loss/drawdown limits must be > 0)."
         else:
             risk_detail = (
                 f"Active caps: max ${policy.max_trade_amount:.0f}/trade, "
-                f"${policy.max_daily_loss:.0f}/day loss, cooldown {policy.cooldown_minutes}m."
+                f"${policy.max_daily_loss:.0f}/day loss, ${getattr(policy, 'max_drawdown', 350.0):.0f} max DD, "
+                f"cooldown {policy.cooldown_minutes}m."
             )
 
         # Gate 3: API Auth / Credential security valid

@@ -22,12 +22,14 @@ object RiskManagementEngine {
         mode: ExecutionMode,
         backendReadyForLive: Boolean,
         lastLossTimestampMillis: Long?,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        observedPeakDrawdown: Double = 0.0
     ): RiskValidationResult {
         val totalTradesToday = todaySummary?.totalTrades ?: 0
         val netPnlToday = todaySummary?.netPnl ?: 0.0
         val consecutiveLosses = todaySummary?.consecutiveLosses ?: 0
         val dailyLossSoFar = if (netPnlToday < 0.0) -netPnlToday else 0.0
+        val peakDrawdownSoFar = maxOf(todaySummary?.peakDrawdown ?: 0.0, observedPeakDrawdown)
         val remainingTrades = (policy.maxDailyTrades - totalTradesToday).coerceAtLeast(0)
         val remainingLossBudget = (policy.maxDailyLoss - dailyLossSoFar).coerceAtLeast(0.0)
 
@@ -71,6 +73,15 @@ object RiskManagementEngine {
             return RiskValidationResult(
                 allowed = false,
                 reason = "ถึงจุดตัดขาดทุนรายวันสูงสุดแล้ว ($${format2(dailyLossSoFar)} / $${format2(policy.maxDailyLoss)})",
+                remainingDailyTrades = remainingTrades,
+                remainingLossBudget = 0.0
+            )
+        }
+
+        if (policy.maxDrawdown > 0.0 && peakDrawdownSoFar >= policy.maxDrawdown) {
+            return RiskValidationResult(
+                allowed = false,
+                reason = "ถึงเพดาน Max Drawdown แล้ว ($${format2(peakDrawdownSoFar)} / $${format2(policy.maxDrawdown)})",
                 remainingDailyTrades = remainingTrades,
                 remainingLossBudget = 0.0
             )

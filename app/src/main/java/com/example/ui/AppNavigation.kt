@@ -351,6 +351,7 @@ private fun LocalTradingShell(
                                 onSelectTimeframe = viewModel::selectTimeframe,
                                 onSelectTradingInvestmentMode = viewModel::selectTradingInvestmentMode,
                                 onToggleAutoTrade = viewModel::toggleAutoTrade,
+                                onSaveRiskPolicy = viewModel::saveRiskPolicyConfig,
                                 onManualTrade = { dir -> viewModel.executeManualOrder(dir) },
                                 onEmergencyStop = viewModel::triggerEmergencyStop,
                                 onResetEmergencyStop = viewModel::resetEmergencyStop,

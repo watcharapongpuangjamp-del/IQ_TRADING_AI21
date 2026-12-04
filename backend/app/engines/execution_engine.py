@@ -138,6 +138,7 @@ class TradeExecutionEngine:
         return RiskPolicySchema(
             max_trade_amount=model.max_trade_amount,
             max_daily_loss=model.max_daily_loss,
+            max_drawdown=getattr(model, "max_drawdown", 350.0),
             max_consecutive_losses=model.max_consecutive_losses,
             max_daily_trades=model.max_daily_trades,
             max_portfolio_exposure=model.max_portfolio_exposure,
@@ -488,6 +489,7 @@ class TradeExecutionEngine:
             mode=request.mode,
             live_authorized=self._connector.live_authorized and self._allow_live_trading,
             last_loss_epoch_ms=state.last_loss_epoch_ms,
+            peak_drawdown=summary.peak_drawdown,
         )
         if not risk_decision.allowed:
             raise ExecutionValidationError(risk_decision.reason)

@@ -25,6 +25,7 @@ class RiskPolicyModel(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     max_trade_amount: Mapped[float] = mapped_column(Float, default=100.0, nullable=False)
     max_daily_loss: Mapped[float] = mapped_column(Float, default=250.0, nullable=False)
+    max_drawdown: Mapped[float] = mapped_column(Float, default=350.0, nullable=False)
     max_consecutive_losses: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     max_daily_trades: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     max_portfolio_exposure: Mapped[float] = mapped_column(Float, default=500.0, nullable=False)

@@ -2136,6 +2136,48 @@ class TradingViewModel(
             syncRiskToBackendIfConnected(policy)
             localRepository.saveRiskPolicy(policy)
                 .onSuccess {
+                    val term = _terminalState.value
+                    val resolvedStrategy = effectiveActiveStrategy()
+                    val today = todaySummary()
+                    val openExposure = activeOpenExposure()
+                    val mode = currentExecutionMode()
+                    val direction = term.signalAnalysis?.direction ?: TradeDirection.NO_TRADE
+                    val riskCheck = RiskManagementEngine.validateOrder(
+                        policy = policy,
+                        todaySummary = today,
+                        openExposure = openExposure,
+                        requestedAmount = resolvedStrategy.tradeAmount,
+                        direction = direction,
+                        mode = mode,
+                        backendReadyForLive = _backendHealth.value.liveAuthorized,
+                        lastLossTimestampMillis = term.lastLossTimestampMillis
+                    )
+                    val selectedModule = term.strategyReport?.strategies?.firstOrNull { it.selected }
+                    val guard = PracticeAutoTradeGuard.evaluate(
+                        isAuthenticated = practiceSession.value.isAuthenticated,
+                        executionMode = mode,
+                        riskPolicy = policy,
+                        todaySummary = today,
+                        openExposure = openExposure,
+                        activeOpenTradesCount = activeOpenTradesCount(),
+                        unresolvedOrdersCount = term.unresolvedOrdersCount,
+                        replayActive = term.replayState?.active == true,
+                        isOrderInFlight = term.isOrderInFlight,
+                        dataQuality = term.dataQuality,
+                        strategy = resolvedStrategy,
+                        selectedModule = selectedModule,
+                        signal = term.signalAnalysis,
+                        mtfReport = term.mtfReport,
+                        lastLossTimestampMillis = term.lastLossTimestampMillis,
+                        lastAutoOrderAtMillis = lastAutoOrderAtMillis,
+                        todayAutoTradesCount = todayAutoTradesCount
+                    )
+                    _terminalState.update {
+                        it.copy(
+                            riskValidation = riskCheck,
+                            autoTradeGuard = guard.guardState
+                        )
+                    }
                     _snackbarMessage.value = "บันทึกนโยบาย Risk Management ลง SQLite แล้ว"
                 }
                 .onFailure {
@@ -3664,7 +3706,8 @@ class TradingViewModel(
                             listOf(
                                 "=== Independent Risk Guardrails ===",
                                 "Emergency Stop: ${if (policy.emergencyStopped) "ACTIVE (ALL ORDERS BLOCKED)" else "CLEAR"}",
-                                "Max Trade: $${format2(policy.maxTradeAmount)} | Max Daily Loss: $${format2(policy.maxDailyLoss)}",
+                                "Max Trade: $${format2(policy.maxTradeAmount)} | Max Daily Loss: $${format2(policy.maxDailyLoss)} (Used $${format2(term.autoTradeGuard.dailyLossUsed)})",
+                                "Max Drawdown: $${format2(policy.maxDrawdown)} (Used $${format2(term.autoTradeGuard.drawdownUsed)})",
                                 "Max Consecutive Losses: ${policy.maxConsecutiveLosses} | Max Daily Trades: ${policy.maxDailyTrades}",
                                 "Max Exposure: $${format2(policy.maxPortfolioExposure)} | Cooldown: ${policy.cooldownMinutes}m",
                                 "Remaining Budget: $${format2(term.riskValidation.remainingLossBudget)} | Remaining Trades: ${term.riskValidation.remainingDailyTrades}"
@@ -3676,6 +3719,7 @@ class TradingViewModel(
                         val updated = when (key) {
                             "max_trade", "max_amount" -> policy.copy(maxTradeAmount = v.coerceIn(5.0, 2000.0))
                             "max_loss", "daily_loss" -> policy.copy(maxDailyLoss = v.coerceIn(25.0, 10000.0))
+                            "max_drawdown", "drawdown" -> policy.copy(maxDrawdown = v.coerceIn(25.0, 20000.0))
                             "max_consec", "consec" -> policy.copy(maxConsecutiveLosses = v.toInt().coerceIn(1, 15))
                             "max_trades", "daily_trades" -> policy.copy(maxDailyTrades = v.toInt().coerceIn(1, 200))
                             "max_exposure", "exposure" -> policy.copy(maxPortfolioExposure = v.coerceIn(25.0, 20000.0))
@@ -3686,7 +3730,7 @@ class TradingViewModel(
                             appendCommandLog(
                                 safeCommandText,
                                 TerminalCommandStatus.ERROR,
-                                listOf("ไม่รู้จักคีย์ '$key' • รองรับ: max_trade, max_loss, max_consec, max_trades, max_exposure, cooldown")
+                                listOf("ไม่รู้จักคีย์ '$key' • รองรับ: max_trade, max_loss, max_drawdown, max_consec, max_trades, max_exposure, cooldown")
                             )
                         } else {
                             saveRiskPolicyConfig(updated)

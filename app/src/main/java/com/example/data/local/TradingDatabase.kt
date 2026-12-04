@@ -96,6 +96,7 @@ data class LocalRiskPolicyEntity(
     @PrimaryKey val userId: String,
     val maxTradeAmount: Double,
     val maxDailyLoss: Double,
+    val maxDrawdown: Double = 350.0,
     val maxConsecutiveLosses: Int,
     val maxDailyTrades: Int,
     val maxPortfolioExposure: Double,
@@ -213,7 +214,7 @@ interface TradingDao {
         LocalRiskPolicyEntity::class,
         LocalDailySummaryEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class TradingDatabase : RoomDatabase() {
@@ -349,6 +350,14 @@ abstract class TradingDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `local_risk_policies` ADD COLUMN `maxDrawdown` REAL NOT NULL DEFAULT 350.0"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: TradingDatabase? = null
 
@@ -359,7 +368,7 @@ abstract class TradingDatabase : RoomDatabase() {
                     TradingDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

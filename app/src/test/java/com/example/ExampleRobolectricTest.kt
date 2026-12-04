@@ -4,12 +4,14 @@ import android.content.Context
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.AppNavigation
 import com.example.ui.theme.IQTradingTheme
@@ -387,5 +389,42 @@ class ExampleRobolectricTest {
       composeTestRule.onAllNodesWithTag("strategy_health_ema_trend_following").fetchSemanticsNodes().isNotEmpty()
     }
     composeTestRule.onNodeWithTag("strategy_health_ema_trend_following").assertExists()
+  }
+
+  @Test
+  fun `terminal risk settings card configures daily loss and max drawdown for practice auto trade`() {
+    composeTestRule.setContent {
+      IQTradingTheme {
+        AppNavigation()
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("auth_quick_demo_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("terminal_lazy_column").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    composeTestRule.onNodeWithTag("terminal_lazy_column")
+      .performScrollToNode(hasTestTag("terminal_risk_settings_card"))
+    composeTestRule.onNodeWithTag("terminal_risk_settings_card").assertExists()
+    composeTestRule.onNodeWithText("Risk Settings").assertExists()
+
+    composeTestRule.onNodeWithTag("risk_daily_loss_input").performScrollTo().performTextReplacement("180")
+    composeTestRule.onNodeWithTag("risk_max_drawdown_input").performScrollTo().performTextReplacement("260")
+    composeTestRule.onNodeWithTag("save_terminal_risk_settings_button").performScrollTo().performClick()
+
+    composeTestRule.waitUntil(timeoutMillis = 8_000L) {
+      org.robolectric.shadows.ShadowLooper.shadowMainLooper()
+        .idleFor(200, java.util.concurrent.TimeUnit.MILLISECONDS)
+      composeTestRule.onAllNodesWithTag("risk_settings_saved_banner").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("risk_settings_saved_banner").performScrollTo().assertExists()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      org.robolectric.shadows.ShadowLooper.shadowMainLooper()
+        .idleFor(200, java.util.concurrent.TimeUnit.MILLISECONDS)
+      composeTestRule.onAllNodesWithText("$0.00 / $180.00").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithText("$0.00 / $180.00").assertExists()
+    composeTestRule.onNodeWithText("$0.00 / $260.00").assertExists()
   }
 }

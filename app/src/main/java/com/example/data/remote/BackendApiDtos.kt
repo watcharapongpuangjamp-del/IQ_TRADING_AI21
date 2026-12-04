@@ -308,6 +308,7 @@ data class StrategyParametersDto(
 data class RiskPolicyDto(
     val max_trade_amount: Double,
     val max_daily_loss: Double,
+    val max_drawdown: Double = 350.0,
     val max_consecutive_losses: Int,
     val max_daily_trades: Int,
     val max_portfolio_exposure: Double,
@@ -319,6 +320,7 @@ data class RiskPolicyDto(
         fun fromDomain(p: RiskPolicy): RiskPolicyDto = RiskPolicyDto(
             max_trade_amount = p.maxTradeAmount,
             max_daily_loss = p.maxDailyLoss,
+            max_drawdown = p.maxDrawdown,
             max_consecutive_losses = p.maxConsecutiveLosses,
             max_daily_trades = p.maxDailyTrades,
             max_portfolio_exposure = p.maxPortfolioExposure,

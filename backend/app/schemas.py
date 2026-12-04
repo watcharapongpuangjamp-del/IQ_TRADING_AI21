@@ -291,6 +291,7 @@ class ReplayEvaluationResponse(BaseModel):
 class RiskPolicySchema(BaseModel):
     max_trade_amount: float = Field(default=100.0, ge=1.0, le=100_000.0)
     max_daily_loss: float = Field(default=250.0, ge=1.0, le=1_000_000.0)
+    max_drawdown: float = Field(default=350.0, ge=1.0, le=1_000_000.0)
     max_consecutive_losses: int = Field(default=3, ge=1, le=20)
     max_daily_trades: int = Field(default=30, ge=1, le=500)
     max_portfolio_exposure: float = Field(default=500.0, ge=1.0, le=1_000_000.0)

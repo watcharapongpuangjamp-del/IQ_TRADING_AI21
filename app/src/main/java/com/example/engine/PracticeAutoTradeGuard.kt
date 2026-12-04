@@ -54,10 +54,13 @@ object PracticeAutoTradeGuard {
         nowMillis: Long = System.currentTimeMillis(),
         minProbabilityFloor: Double = DEFAULT_MIN_PROBABILITY_FLOOR,
         maxConcurrentAutoTrades: Int = DEFAULT_MAX_CONCURRENT_AUTO_TRADES,
-        minOrderSpacingMillis: Long = DEFAULT_ORDER_SPACING_MS
+        minOrderSpacingMillis: Long = DEFAULT_ORDER_SPACING_MS,
+        observedPeakDrawdown: Double = 0.0
     ): AutoTradeGuardDecision {
         val strategyName = selectedModule?.name ?: strategy.name
         val baseStake = strategy.tradeAmount.coerceIn(1.0, riskPolicy.maxTradeAmount.coerceAtLeast(1.0))
+        val dailyLossUsed = max(0.0, -(todaySummary?.netPnl ?: 0.0))
+        val drawdownUsed = max(todaySummary?.peakDrawdown ?: 0.0, observedPeakDrawdown)
 
         // Defensive stake scaling when volatility spikes or consecutive losses occurred
         val consecutiveLosses = todaySummary?.consecutiveLosses ?: 0
@@ -89,7 +92,9 @@ object PracticeAutoTradeGuard {
                 recommendedStake = recommendedStake,
                 cooldownRemainingSec = cooldownRemainSec,
                 todayAutoTradesCount = todayAutoTradesCount,
-                lastAutoOrderAtMillis = lastAutoOrderAtMillis
+                lastAutoOrderAtMillis = lastAutoOrderAtMillis,
+                dailyLossUsed = dailyLossUsed,
+                drawdownUsed = drawdownUsed
             )
         )
 
@@ -111,6 +116,22 @@ object PracticeAutoTradeGuard {
 
         if (riskPolicy.emergencyStopped) {
             return buildDecision(false, AutoTradeGuardStatus.RISK_BLOCKED, "Emergency Stop กำลังทำงาน — ระงับ Auto-Trade")
+        }
+
+        if (dailyLossUsed >= riskPolicy.maxDailyLoss) {
+            return buildDecision(
+                false,
+                AutoTradeGuardStatus.RISK_BLOCKED,
+                "ถึงจุดตัดขาดทุนรายวันสูงสุดแล้ว ($${String.format("%.2f", dailyLossUsed)} / $${String.format("%.2f", riskPolicy.maxDailyLoss)})"
+            )
+        }
+
+        if (riskPolicy.maxDrawdown > 0.0 && drawdownUsed >= riskPolicy.maxDrawdown) {
+            return buildDecision(
+                false,
+                AutoTradeGuardStatus.RISK_BLOCKED,
+                "ถึงเพดาน Max Drawdown แล้ว ($${String.format("%.2f", drawdownUsed)} / $${String.format("%.2f", riskPolicy.maxDrawdown)})"
+            )
         }
 
         if (replayActive) {
@@ -198,7 +219,8 @@ object PracticeAutoTradeGuard {
             mode = executionMode,
             backendReadyForLive = false,
             lastLossTimestampMillis = lastLossTimestampMillis,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            observedPeakDrawdown = drawdownUsed
         )
 
         if (!riskCheck.allowed) {

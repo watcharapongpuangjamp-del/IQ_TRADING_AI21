@@ -9,6 +9,7 @@ import com.example.model.ExecutionMode
 import com.example.model.RiskPolicy
 import com.example.model.StrategyConfig
 import com.example.model.TradeDirection
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1535,6 +1536,92 @@ class TradingEnginesUnitTest {
         assertTrue(highVolArmed.shouldExecute)
         assertEquals(com.example.model.AutoTradeGuardStatus.ARMED, highVolArmed.guardState.status)
         assertEquals(20.0, highVolArmed.guardState.recommendedStake, 1e-6)
+    }
+
+    @Test
+    fun riskEngine_and_autoTradeGuard_enforceMaxDrawdownAndReportUsage() = kotlinx.coroutines.runBlocking {
+        val policy = RiskPolicy(
+            maxTradeAmount = 50.0,
+            maxDailyLoss = 250.0,
+            maxDrawdown = 120.0,
+            maxConsecutiveLosses = 5,
+            maxDailyTrades = 20,
+            maxPortfolioExposure = 300.0,
+            cooldownMinutes = 0,
+            emergencyStopped = false,
+            autoTradeEnabled = true
+        )
+        val strategy = StrategyConfig(instrument = "EUR/USD", tradeAmount = 25.0, minConfidence = 60)
+        val dqValid = com.example.model.DataQualitySummary(valid = true, reason = "OK", candleCount = 60)
+        val goodSignal = com.example.model.SignalAnalysis(
+            instrument = "EUR/USD",
+            timeframe = "1m",
+            direction = TradeDirection.CALL,
+            calibratedProbability = 0.64,
+            confidenceScore = 76,
+            supportingEvidence = listOf("Trend aligned"),
+            contradictingEvidence = emptyList(),
+            regime = com.example.model.MarketRegime.STRONG_TREND,
+            riskAssessment = "OK",
+            explanation = "Strong CALL",
+            expiresAtMillis = System.currentTimeMillis() + 60_000L,
+            sourceLabel = "Test"
+        )
+
+        // Net PnL today is only -$40 (< $250 daily loss limit), but peakDrawdown hit $125 (>= $120 maxDrawdown)
+        val ddSummary = DailyPnLSummary(
+            totalTrades = 6,
+            wins = 3,
+            losses = 3,
+            netPnl = -40.0,
+            consecutiveLosses = 1,
+            peakDrawdown = 125.0
+        )
+
+        val ddBlocked = RiskManagementEngine.validateOrder(
+            policy = policy,
+            todaySummary = ddSummary,
+            openExposure = 0.0,
+            requestedAmount = 25.0,
+            direction = TradeDirection.CALL,
+            mode = ExecutionMode.SIMULATION,
+            backendReadyForLive = false,
+            lastLossTimestampMillis = null
+        )
+        assertFalse(ddBlocked.allowed)
+        assertTrue(ddBlocked.reason.contains("Max Drawdown"))
+        assertEquals(0.0, ddBlocked.remainingLossBudget, 1e-6)
+
+        val guardDecision = com.example.engine.PracticeAutoTradeGuard.evaluate(
+            isAuthenticated = true,
+            executionMode = ExecutionMode.SIMULATION,
+            riskPolicy = policy,
+            todaySummary = ddSummary,
+            openExposure = 0.0,
+            activeOpenTradesCount = 0,
+            unresolvedOrdersCount = 0,
+            replayActive = false,
+            isOrderInFlight = false,
+            dataQuality = dqValid,
+            strategy = strategy,
+            selectedModule = null,
+            signal = goodSignal,
+            mtfReport = null,
+            lastLossTimestampMillis = null,
+            lastAutoOrderAtMillis = 0L
+        )
+        assertFalse(guardDecision.shouldExecute)
+        assertEquals(com.example.model.AutoTradeGuardStatus.RISK_BLOCKED, guardDecision.guardState.status)
+        assertEquals(40.0, guardDecision.guardState.dailyLossUsed, 1e-6)
+        assertEquals(125.0, guardDecision.guardState.drawdownUsed, 1e-6)
+
+        // Persistence round-trip via LocalTradingRepository
+        val repo = com.example.data.repository.LocalTradingRepository(InMemoryTradingDao())
+        val saveRes = repo.saveRiskPolicy(policy.copy(userId = "u_dd", maxDailyLoss = 180.0, maxDrawdown = 260.0))
+        assertTrue(saveRes.isSuccess)
+        val loaded = repo.observeRiskPolicy("u_dd").first()
+        assertEquals(180.0, loaded?.maxDailyLoss ?: 0.0, 1e-6)
+        assertEquals(260.0, loaded?.maxDrawdown ?: 0.0, 1e-6)
     }
 }
 

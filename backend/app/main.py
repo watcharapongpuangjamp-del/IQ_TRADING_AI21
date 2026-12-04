@@ -876,6 +876,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         policy = TradeExecutionEngine.get_or_create_policy(db)
         policy.max_trade_amount = payload.max_trade_amount
         policy.max_daily_loss = payload.max_daily_loss
+        policy.max_drawdown = payload.max_drawdown
         policy.max_consecutive_losses = payload.max_consecutive_losses
         policy.max_daily_trades = payload.max_daily_trades
         policy.max_portfolio_exposure = payload.max_portfolio_exposure
@@ -1505,7 +1506,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 canonical_command=cmd,
                 status="INFO",
                 lines=[
-                    f"Emergency Stop={policy_row.emergency_stopped} | MaxTrade=${policy_row.max_trade_amount:.2f} | MaxDailyLoss=${policy_row.max_daily_loss:.2f}",
+                    f"Emergency Stop={policy_row.emergency_stopped} | MaxTrade=${policy_row.max_trade_amount:.2f} | MaxDailyLoss=${policy_row.max_daily_loss:.2f} | MaxDrawdown=${getattr(policy_row, 'max_drawdown', 350.0):.2f}",
                     f"MaxConsecLosses={policy_row.max_consecutive_losses} | MaxDailyTrades={policy_row.max_daily_trades} | MaxExposure=${policy_row.max_portfolio_exposure:.2f}",
                 ],
                 executed_at=now_utc,

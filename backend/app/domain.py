@@ -233,6 +233,7 @@ class ReplayState:
 class RiskPolicyConfig:
     max_trade_amount: float = 100.0
     max_daily_loss: float = 250.0
+    max_drawdown: float = 350.0
     max_consecutive_losses: int = 3
     max_daily_trades: int = 30
     max_portfolio_exposure: float = 500.0

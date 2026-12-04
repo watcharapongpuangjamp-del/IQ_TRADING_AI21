@@ -74,6 +74,7 @@ import com.example.ui.components.CandlestickChartPanel
 import com.example.ui.components.MultiTimeframeIntelligenceCard
 import com.example.ui.components.SimulatorReplayBarCard
 import com.example.ui.components.TerminalCommandConsoleCard
+import com.example.ui.components.TerminalRiskSettingsCard
 import com.example.ui.theme.LocalTradingColors
 import com.example.viewmodel.TerminalUiState
 
@@ -88,6 +89,7 @@ fun TerminalScreen(
     onSelectTimeframe: (Timeframe) -> Unit,
     onSelectTradingInvestmentMode: (TradingInvestmentMode) -> Unit = {},
     onToggleAutoTrade: (Boolean) -> Unit,
+    onSaveRiskPolicy: (RiskPolicy) -> Unit = {},
     onManualTrade: (TradeDirection?) -> Unit,
     onEmergencyStop: () -> Unit,
     onResetEmergencyStop: () -> Unit,
@@ -1053,6 +1055,15 @@ fun TerminalScreen(
                     }
                 }
             }
+        }
+
+        // 5b. Practice Auto-Trade Risk Settings Card (Daily Loss & Max Drawdown)
+        item {
+            TerminalRiskSettingsCard(
+                riskPolicy = riskPolicy,
+                autoTradeGuard = terminalState.autoTradeGuard,
+                onSaveRiskPolicy = onSaveRiskPolicy
+            )
         }
 
         // 6. Full Terminal Command Console (CLI System)

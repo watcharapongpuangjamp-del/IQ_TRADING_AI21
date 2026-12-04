@@ -1459,6 +1459,49 @@ class TestPurePythonEngines(unittest.TestCase):
         chosen = next(m for m in report.strategies if m.selected)
         self.assertNotEqual(chosen.health_status, "DEGRADED")
 
+    def test_risk_engine_enforces_max_drawdown(self) -> None:
+        policy = RiskPolicyConfig(
+            max_trade_amount=50.0,
+            max_daily_loss=250.0,
+            max_drawdown=120.0,
+            max_consecutive_losses=5,
+            max_daily_trades=20,
+            max_portfolio_exposure=300.0,
+            cooldown_minutes=0,
+            emergency_stopped=False,
+        )
+        ok_decision = RiskManagementEngine.validate_order(
+            policy=policy,
+            total_trades_today=4,
+            net_pnl_today=-35.0,
+            consecutive_losses=1,
+            open_exposure=0.0,
+            requested_amount=25.0,
+            direction=TradeDirection.CALL,
+            mode=ExecutionMode.SIMULATION,
+            live_authorized=False,
+            last_loss_epoch_ms=None,
+            peak_drawdown=90.0,
+        )
+        self.assertTrue(ok_decision.allowed)
+
+        blocked_decision = RiskManagementEngine.validate_order(
+            policy=policy,
+            total_trades_today=6,
+            net_pnl_today=-35.0,
+            consecutive_losses=1,
+            open_exposure=0.0,
+            requested_amount=25.0,
+            direction=TradeDirection.CALL,
+            mode=ExecutionMode.SIMULATION,
+            live_authorized=False,
+            last_loss_epoch_ms=None,
+            peak_drawdown=125.0,
+        )
+        self.assertFalse(blocked_decision.allowed)
+        self.assertIn("Max drawdown limit reached", blocked_decision.reason)
+        self.assertEqual(blocked_decision.remaining_loss_budget, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

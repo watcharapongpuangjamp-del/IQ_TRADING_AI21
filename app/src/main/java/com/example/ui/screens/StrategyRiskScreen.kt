@@ -106,6 +106,7 @@ fun StrategyRiskScreen(
     // Risk policy editable state
     var maxTradeAmount by remember(riskPolicy.updatedAtMillis) { mutableDoubleStateOf(riskPolicy.maxTradeAmount) }
     var maxDailyLoss by remember(riskPolicy.updatedAtMillis) { mutableDoubleStateOf(riskPolicy.maxDailyLoss) }
+    var maxDrawdown by remember(riskPolicy.updatedAtMillis) { mutableDoubleStateOf(riskPolicy.maxDrawdown) }
     var maxConsecutiveLosses by remember(riskPolicy.updatedAtMillis) { mutableIntStateOf(riskPolicy.maxConsecutiveLosses) }
     var maxDailyTrades by remember(riskPolicy.updatedAtMillis) { mutableIntStateOf(riskPolicy.maxDailyTrades) }
     var maxPortfolioExposure by remember(riskPolicy.updatedAtMillis) { mutableDoubleStateOf(riskPolicy.maxPortfolioExposure) }
@@ -395,6 +396,13 @@ fun StrategyRiskScreen(
                                 onValueChange = { maxDailyLoss = it.roundToInt().toDouble() }
                             )
                             LabeledSlider(
+                                title = "Drawdown สูงสุดสะสม (Max Drawdown)",
+                                valueText = "$${maxDrawdown.roundToInt()}",
+                                value = maxDrawdown.toFloat(),
+                                range = 25f..3000f,
+                                onValueChange = { maxDrawdown = it.roundToInt().toDouble() }
+                            )
+                            LabeledSlider(
                                 title = "จำกัดจำนวนแพ้ติดต่อกันสูงสุด",
                                 valueText = "$maxConsecutiveLosses ไม้",
                                 value = maxConsecutiveLosses.toFloat(),
@@ -436,6 +444,7 @@ fun StrategyRiskScreen(
                                         riskPolicy.copy(
                                             maxTradeAmount = maxTradeAmount,
                                             maxDailyLoss = maxDailyLoss,
+                                            maxDrawdown = maxDrawdown,
                                             maxConsecutiveLosses = maxConsecutiveLosses,
                                             maxDailyTrades = maxDailyTrades,
                                             maxPortfolioExposure = maxPortfolioExposure,

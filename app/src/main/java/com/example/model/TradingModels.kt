@@ -141,6 +141,7 @@ data class RiskPolicy(
     val userId: String = "local_trader",
     val maxTradeAmount: Double = 100.0,
     val maxDailyLoss: Double = 250.0,
+    val maxDrawdown: Double = 350.0,
     val maxConsecutiveLosses: Int = 3,
     val maxDailyTrades: Int = 30,
     val maxPortfolioExposure: Double = 500.0,
@@ -501,7 +502,9 @@ data class AutoTradeGuardState(
     val recommendedStake: Double = 25.0,
     val cooldownRemainingSec: Long = 0L,
     val todayAutoTradesCount: Int = 0,
-    val lastAutoOrderAtMillis: Long = 0L
+    val lastAutoOrderAtMillis: Long = 0L,
+    val dailyLossUsed: Double = 0.0,
+    val drawdownUsed: Double = 0.0
 )
 
 data class StrategyModuleSummary(
