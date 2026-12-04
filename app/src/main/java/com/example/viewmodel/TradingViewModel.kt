@@ -1095,8 +1095,11 @@ class TradingViewModel(
             )
             finishPipeline(
                 ExecutionStage.IDLE,
-                if (won) "ปิดออเดอร์ ${directionToUse.name} ชนะ +$${format2(pnl)}"
-                else "ปิดออเดอร์ ${directionToUse.name} ขาดทุน -$${format2(strategy.tradeAmount)}"
+                when (settlement.won) {
+                    true -> "ปิดออเดอร์ ${directionToUse.name} ชนะ +${format2(pnl)}"
+                    false -> "ปิดออเดอร์ ${directionToUse.name} ขาดทุน -${format2(strategy.tradeAmount)}"
+                    null -> "ปิดออเดอร์ ${directionToUse.name} เสมอ — คืนเงินต้นใน SIMULATION"
+                }
             )
         } catch (e: CancellationException) {
             throw e
