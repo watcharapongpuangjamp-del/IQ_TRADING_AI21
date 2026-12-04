@@ -201,8 +201,11 @@ rates before operational use.
 
 ## Paper-trading lifecycle status
 
-`PaperTradeSimulator` currently holds simulated trades in process memory only. It rejects
-HOLD signals, enforces expiry before settlement, and computes WIN/LOSS/DRAW and simulated
-PnL from caller-supplied exit prices. It is not yet a durable SQLite ledger and does not
-consume an authoritative broker settlement stream. Restarting the process loses its paper
-trade history; do not treat these simulated outcomes as verified broker labels.
+`PaperTradeSimulator` persists simulated trades in a caller-selected local SQLite database
+(default: shared in-memory mode for isolated tests). It rejects HOLD signals, enforces expiry
+before settlement, and computes WIN/LOSS/DRAW and simulated PnL from caller-supplied exit
+prices. `open_trades()` restores outstanding simulated positions after process restart;
+`performance()` reports win rate, net PnL, profit factor, drawdown and expectancy.
+This ledger does not consume an authoritative broker settlement stream. Its simulated
+outcomes must not be treated as verified broker labels or automatically copied into the
+training dataset. Use a file path for durable local storage; in-memory mode is volatile.
