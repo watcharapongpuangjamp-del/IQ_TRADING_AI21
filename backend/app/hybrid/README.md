@@ -65,3 +65,29 @@ Unit tests are mocked and deterministic. They do not authenticate to IQ Option, 
 live candle delivery, or execute Practice orders. Broker execution and settlement remain
 disabled in the hybrid contract pending further validation. GitHub Actions status must be
 checked independently; a commit existing is not evidence that its tests passed.
+
+
+## Strategy, model inference and ensemble
+
+`StrategyRegistry` registers deterministic strategy implementations by unique ID.
+`MomentumTrendStrategy` is a transparent baseline that compares moving-average spread
+and momentum; it is not a trained model and should be treated as an experimental signal
+source. Strategies return CALL/PUT/HOLD votes only.
+
+`AIModel` is a provider-neutral inference protocol. `ModelInferenceService` accepts an
+injected model implementation and validates its output through `SignalGateway`. It does
+not make hidden network requests, load model weights, or claim to train a model.
+
+`EnsembleEngine` combines directional strategy votes using confidence-weighted agreement.
+Ties, no directional votes and insufficient agreement produce HOLD. This ensemble currently
+aggregates strategy votes; model output still passes through the separate signal validation
+and decision coordination path. It is not an ML ensemble trainer.
+
+## Local decision dataset
+
+`DecisionDataset` writes decision context and feature snapshots to a caller-selected
+SQLite database. It records model/action/confidence, market identity, feature values and
+strategy vote metadata, then permits one immutable outcome label (WIN/LOSS/DRAW/EXPIRED/
+UNKNOWN) with optional decimal PnL. This is local persistence only; it does not send data
+to cloud services. It does not itself train or update model weights. Outcome labels should
+be populated only from verified settlement records, not from the model's prediction.
