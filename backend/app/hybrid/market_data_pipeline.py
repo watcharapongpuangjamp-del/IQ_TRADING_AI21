@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal
 from threading import RLock
 from typing import Iterable
 
@@ -44,15 +43,16 @@ class CandleCache:
         inserted = 0
         with self._lock:
             for candle in candles:
+                stamp = candle.timestamp.astimezone(timezone.utc)
                 key = (candle.provider, candle.asset_id, candle.timeframe_seconds)
                 bucket = self._items.setdefault(key, {})
-                if candle.timestamp not in bucket:
+                if stamp not in bucket:
                     inserted += 1
-                bucket[candle.timestamp] = candle
+                bucket[stamp] = candle
                 if len(bucket) > self.max_candles_per_key:
                     oldest = sorted(bucket)[:len(bucket) - self.max_candles_per_key]
-                    for stamp in oldest:
-                        del bucket[stamp]
+                    for old_stamp in oldest:
+                        del bucket[old_stamp]
         return inserted
 
     def get(self, provider: str, asset_id: str, timeframe_seconds: int, *, limit: int = 500) -> tuple[Candle, ...]:
@@ -74,6 +74,8 @@ class MarketDataPipeline:
         stale_after_seconds: int = 120, minimum_candles: int = 20,
         minimum_quality_score: int = 90,
     ) -> None:
+        if stale_after_seconds <= 0:
+            raise ValueError("stale_after_seconds must be positive")
         if minimum_candles < 2:
             raise ValueError("minimum_candles must be at least 2")
         if not 0 <= minimum_quality_score <= 100:
@@ -88,7 +90,6 @@ class MarketDataPipeline:
         if observed.tzinfo is None:
             raise ValueError("now must be timezone-aware")
         observed = observed.astimezone(timezone.utc)
-
         incoming = list(candles)
         reasons: list[str] = []
         if not incoming:
@@ -109,13 +110,12 @@ class MarketDataPipeline:
             if stamp > observed:
                 reasons.append("FUTURE_TIMESTAMP")
                 continue
-            if observed.timestamp() - stamp.timestamp() > self.stale_after_seconds:
-                reasons.append("STALE_CANDLE")
+            values = (candle.open, candle.high, candle.low, candle.close)
+            if not all(value.is_finite() for value in values):
+                reasons.append("NON_FINITE_PRICE")
+                continue
             if candle.high < max(candle.open, candle.close, candle.low) or candle.low > min(candle.open, candle.close, candle.high):
                 reasons.append("INVALID_OHLC")
-                continue
-            if not all(v.is_finite() for v in (candle.open, candle.high, candle.low, candle.close)):
-                reasons.append("NON_FINITE_PRICE")
                 continue
             if stamp in seen:
                 duplicates += 1
@@ -126,11 +126,18 @@ class MarketDataPipeline:
         if len(ordered) > 1:
             expected = ordered[0].timeframe_seconds
             for left, right in zip(ordered, ordered[1:]):
-                delta = (right.timestamp - left.timestamp).total_seconds()
+                delta = (right.timestamp.astimezone(timezone.utc) - left.timestamp.astimezone(timezone.utc)).total_seconds()
                 if delta <= 0:
                     reasons.append("NON_MONOTONIC_TIME")
                 elif delta > expected * 1.5:
                     gap_count += max(1, round(delta / expected) - 1)
+
+        # Freshness is a property of the newest candle, not every historical
+        # candle in a perfectly valid lookback window.
+        if ordered:
+            latest_age = (observed - ordered[-1].timestamp.astimezone(timezone.utc)).total_seconds()
+            if latest_age > self.stale_after_seconds:
+                reasons.append("STALE_CANDLE")
         if duplicates:
             reasons.append("DUPLICATE_CANDLES")
         if gap_count:
@@ -138,7 +145,6 @@ class MarketDataPipeline:
         if len(ordered) < self.minimum_candles:
             reasons.append("INSUFFICIENT_HISTORY")
 
-        score = 100
         deductions = {
             "NAIVE_TIMESTAMP": 100, "FUTURE_TIMESTAMP": 100,
             "INVALID_OHLC": 100, "NON_FINITE_PRICE": 100,
@@ -147,10 +153,8 @@ class MarketDataPipeline:
             "DUPLICATE_CANDLES": min(20, duplicates * 2),
             "INSUFFICIENT_HISTORY": 20,
         }
-        for reason in set(reasons):
-            score -= deductions.get(reason, 0)
-        score = max(0, score)
-        fatal = any(r in reasons for r in (
+        score = max(0, 100 - sum(deductions.get(reason, 0) for reason in set(reasons)))
+        fatal = any(reason in reasons for reason in (
             "NAIVE_TIMESTAMP", "FUTURE_TIMESTAMP", "INVALID_OHLC",
             "NON_FINITE_PRICE", "NON_MONOTONIC_TIME",
         ))
@@ -160,13 +164,10 @@ class MarketDataPipeline:
 
         self.cache.put_many(ordered)
         return MarketDataBatch(
-            candles=ordered,
-            quality=CandleQuality(score, accepted, tuple(dict.fromkeys(reasons)), duplicates, gap_count),
-            generated_at=observed,
+            ordered,
+            CandleQuality(score, accepted, tuple(dict.fromkeys(reasons)), duplicates, gap_count),
+            observed,
         )
 
     def cached_batch(self, provider: str, asset_id: str, timeframe_seconds: int, *, limit: int = 500, now: datetime | None = None) -> MarketDataBatch:
-        return self.ingest(
-            self.cache.get(provider, asset_id, timeframe_seconds, limit=limit),
-            now=now,
-        )
+        return self.ingest(self.cache.get(provider, asset_id, timeframe_seconds, limit=limit), now=now)
