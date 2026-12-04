@@ -17,6 +17,7 @@ import com.example.engine.LiveReadinessEvaluator
 import com.example.engine.LocalBacktestEngine
 import com.example.engine.LocalStrategySelectorEngine
 import com.example.engine.MarketSimulationEngine
+import com.example.engine.SimulationSettlementEngine
 import com.example.engine.MultiTimeframeLocalEngine
 import com.example.engine.PerformanceAnalyticsEngine
 import com.example.engine.RiskManagementEngine
@@ -1060,24 +1061,30 @@ class TradingViewModel(
                 return
             }
             val exitPrice = settlementCandles.last().close
-            val won = when (directionToUse) {
-                TradeDirection.CALL -> exitPrice > entryPrice
-                TradeDirection.PUT -> exitPrice < entryPrice
-                TradeDirection.NO_TRADE -> false
-            }
-            val finalStatus = if (won) TradeStatus.WON else TradeStatus.LOST
-            val pnl = if (won) strategy.tradeAmount * spec.payoutRate else -strategy.tradeAmount
+            val settlement = SimulationSettlementEngine.evaluate(
+                direction = directionToUse,
+                entryPrice = entryPrice,
+                exitPrice = exitPrice,
+                stake = strategy.tradeAmount,
+                payoutRate = spec.payoutRate
+            )
+            val finalStatus = settlement.status
+            val pnl = settlement.pnl
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.TRADE_LOGGING) }
             localRepository.settleTrade(localTradeId, exitPrice, finalStatus, pnl)
 
             _terminalState.update { it.copy(executionStage = ExecutionStage.PERFORMANCE_EVAL) }
-            updateProfileAndDailySummary(pnl = pnl, won = won)
-            if (!won) {
+            updateProfileAndDailySummary(pnl = pnl, won = settlement.won)
+            if (settlement.won == false) {
                 _terminalState.update { it.copy(lastLossTimestampMillis = System.currentTimeMillis()) }
             }
 
-            val resultBadge = if (won) "WON (+$${format2(pnl)})" else "LOST (-$${format2(strategy.tradeAmount)})"
+            val resultBadge = when (settlement.won) {
+                true -> "WON (+${format2(pnl)})"
+                false -> "LOST (-${format2(strategy.tradeAmount)})"
+                null -> "DRAW (stake returned)"
+            }
             dispatchAlerts(
                 isTradeResult = true,
                 title = "TRADE SETTLED • $resultBadge",
@@ -2000,7 +2007,7 @@ class TradingViewModel(
         }
     }
 
-    private suspend fun updateProfileAndDailySummary(pnl: Double, won: Boolean) {
+    private suspend fun updateProfileAndDailySummary(pnl: Double, won: Boolean?) {
         val updatedBal = (currentBalance() + pnl).coerceAtLeast(0.0)
         localRepository.updateUserBalanceAndMode(
             userId = currentUserId,
@@ -2018,10 +2025,14 @@ class TradingViewModel(
             userId = currentUserId,
             dateKey = dateKey,
             totalTrades = (existing?.totalTrades ?: 0) + 1,
-            wins = (existing?.wins ?: 0) + if (won) 1 else 0,
-            losses = (existing?.losses ?: 0) + if (won) 0 else 1,
+            wins = (existing?.wins ?: 0) + if (won == true) 1 else 0,
+            losses = (existing?.losses ?: 0) + if (won == false) 1 else 0,
             netPnl = newNetPnl,
-            consecutiveLosses = if (won) 0 else (existing?.consecutiveLosses ?: 0) + 1,
+            consecutiveLosses = when (won) {
+                true -> 0
+                false -> (existing?.consecutiveLosses ?: 0) + 1
+                null -> existing?.consecutiveLosses ?: 0
+            },
             peakDrawdown = maxOf(existing?.peakDrawdown ?: 0.0, currentDrawdown)
         )
         localRepository.upsertDailySummary(summary)
