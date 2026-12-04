@@ -156,7 +156,7 @@ fun PaperPerformanceScreen(
 private fun SummaryCard(metrics: PaperPerformanceMetricsDto) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Overall Paper Results", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
