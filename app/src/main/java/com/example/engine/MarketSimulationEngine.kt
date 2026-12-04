@@ -98,3 +98,45 @@ class MarketSimulationEngine {
     private fun findSpec(symbol: String): InstrumentSpec =
         SUPPORTED_INSTRUMENTS.firstOrNull { it.symbol == symbol } ?: SUPPORTED_INSTRUMENTS.first()
 }
+
+
+/** Deterministic settlement rules for local-only binary trade simulation. */
+data class SimulationSettlement(
+    val status: com.example.model.TradeStatus,
+    val pnl: Double,
+    /** null means a draw: it is neither a win nor a loss. */
+    val won: Boolean?
+)
+
+object SimulationSettlementEngine {
+    fun evaluate(
+        direction: com.example.model.TradeDirection,
+        entryPrice: Double,
+        exitPrice: Double,
+        stake: Double,
+        payoutRate: Double
+    ): SimulationSettlement {
+        require(entryPrice.isFinite() && entryPrice > 0.0) { "Entry price must be finite and positive." }
+        require(exitPrice.isFinite() && exitPrice > 0.0) { "Exit price must be finite and positive." }
+        require(stake.isFinite() && stake > 0.0) { "Stake must be finite and positive." }
+        require(payoutRate.isFinite() && payoutRate >= 0.0) { "Payout rate must be finite and non-negative." }
+        require(direction != com.example.model.TradeDirection.NO_TRADE) { "NO_TRADE cannot be settled." }
+
+        val comparison = exitPrice.compareTo(entryPrice)
+        val won = when (direction) {
+            com.example.model.TradeDirection.CALL -> comparison > 0
+            com.example.model.TradeDirection.PUT -> comparison < 0
+            com.example.model.TradeDirection.NO_TRADE -> false
+        }
+        val lost = when (direction) {
+            com.example.model.TradeDirection.CALL -> comparison < 0
+            com.example.model.TradeDirection.PUT -> comparison > 0
+            com.example.model.TradeDirection.NO_TRADE -> false
+        }
+        return when {
+            won -> SimulationSettlement(com.example.model.TradeStatus.WON, stake * payoutRate, true)
+            lost -> SimulationSettlement(com.example.model.TradeStatus.LOST, -stake, false)
+            else -> SimulationSettlement(com.example.model.TradeStatus.CANCELLED, 0.0, null)
+        }
+    }
+}
