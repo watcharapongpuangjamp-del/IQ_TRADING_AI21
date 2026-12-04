@@ -5,10 +5,11 @@ from app.hybrid.session_manager import PracticeSessionManager
 
 
 class FakeAdapter:
-    def __init__(self, name):
+    def __init__(self, name, fail_verification=False):
         self.provider_name = name
         self._state = BrokerSessionState.DISCONNECTED
         self.disconnected = False
+        self.fail_verification = fail_verification
 
     @property
     def state(self):
@@ -19,6 +20,8 @@ class FakeAdapter:
         self._state = BrokerSessionState.READY
 
     async def verify_practice(self):
+        if self.fail_verification:
+            raise RuntimeError("PRACTICE verification failed")
         assert self._state == BrokerSessionState.READY
         return {"account_mode": "PRACTICE", "provider": self.provider_name}
 
@@ -56,5 +59,20 @@ async def test_one_provider_owns_session_at_a_time():
 @pytest.mark.asyncio
 async def test_no_active_session_fails_closed():
     manager = PracticeSessionManager()
+    with pytest.raises(ConnectionError):
+        manager.require_active()
+
+
+@pytest.mark.asyncio
+async def test_failed_practice_verification_cleans_up_partial_session():
+    manager = PracticeSessionManager()
+    adapter = FakeAdapter("iq-core", fail_verification=True)
+
+    with pytest.raises(RuntimeError, match="verification failed"):
+        await manager.connect(adapter, "user@example.com", "secret")
+
+    assert adapter.disconnected
+    assert adapter.state == BrokerSessionState.DISCONNECTED
+    assert manager.active_provider is None
     with pytest.raises(ConnectionError):
         manager.require_active()
