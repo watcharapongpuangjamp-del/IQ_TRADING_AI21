@@ -11,34 +11,29 @@ and `iq-core==1.0.11`.
 - Failed login or PRACTICE verification triggers best-effort cleanup.
 - Source inspection and mocked tests do not prove live broker compatibility.
 
-## iq-core read-only adapter
+## Read-only iq-core adapter
 
-- Authenticates, selects `AccountType.PRACTICE`, verifies active account and balance.
-- Instantiates `CandleService(websocket)` and `InstrumentService(websocket)`.
-- Exposes normalized assets, candles and balance. It does not submit orders.
-- Naive candle timestamps require an explicit source timezone; backend hosts should run UTC.
+Authenticates, selects and verifies `AccountType.PRACTICE`; exposes normalized balance,
+assets and candles. It does not submit orders. Naive candle timestamps require an explicit
+source timezone; backend hosts should run UTC.
 
 ## Market data pipeline
 
 `CandleCache` is a bounded, thread-safe in-memory cache keyed by provider, asset and
-timeframe. It deduplicates by timestamp and retains the most recent configured number
-of candles per series.
+timeframe. `MarketDataPipeline` validates OHLC, timestamps, duplicates, gaps and latest
+candle freshness. Default strategy eligibility requires 20 candles and quality score 90.
+The cache is volatile process memory, not persistent storage or a replacement for local SQL.
 
-`MarketDataPipeline` validates one series at a time, orders candles chronologically,
-checks OHLC consistency, rejects naive/future timestamps, detects duplicates and gaps,
-and scores quality from 0..100. Strategy eligibility requires the configured history
-length and quality threshold (defaults: 20 candles and score 90). Fatal timestamp/OHLC
-errors always block strategy use.
+## AI signal gateway
 
-This is an in-memory process cache, not persistent storage. Restarting the backend clears
-it. It must not be treated as a substitute for the app's local SQL persistence.
+`FeatureBuilder` accepts only quality-gated batches and builds deterministic baseline
+features (one-period return, five-period mean return, realized volatility, fast/slow
+moving averages, spread and momentum). It does not train a model or make a trade decision.
 
-## Health and data limitations
-
-The health monitor distinguishes connection loss, API error, no data, stale data and
-available data. iq-core CandleService may swallow exceptions and return an empty list;
-without an explicit upstream error signal, that case is classified as NO_DATA and must
-not be interpreted as a confirmed closed market.
+`SignalGateway` validates provider, asset, timeframe, confidence, model ID, timestamp,
+expiry and data-quality context. A rejected signal carries explicit reason codes.
+This gateway has no broker dependency and cannot submit orders. A validated signal is
+not an authorization to trade.
 
 ## API source assessment
 
@@ -50,6 +45,6 @@ not be interpreted as a confirmed closed market.
 
 ## Validation status
 
-Pipeline tests are deterministic unit tests. They do not authenticate to IQ Option or
-prove live candle delivery. Broker execution and settlement remain disabled in the
-hybrid contract pending subsequent validation.
+Unit tests are mocked and deterministic. They do not authenticate to IQ Option, prove
+live candle delivery, or execute Practice orders. Broker execution and settlement remain
+disabled in the hybrid contract pending further validation.
