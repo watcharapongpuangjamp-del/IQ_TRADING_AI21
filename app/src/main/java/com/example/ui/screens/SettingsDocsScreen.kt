@@ -343,6 +343,13 @@ fun SettingsDocsScreen(
                         modifier = Modifier.fillMaxWidth().testTag("backend_ws_input")
                     )
 
+                    Text(
+                        "AI Paper Performance ใช้ FastAPI Backend และฐานข้อมูล Paper Ledger ฝั่ง Backend แยกจาก P&L และ Built-in Simulator: ตั้งค่า REST URL และ Bearer Token (ถ้าจำเป็น) แล้วกด “เข้ารหัสและบันทึก” ก่อนเปิดหน้า AI Paper",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("paper_backend_setup_hint")
+                    )
+
                     OutlinedTextField(
                         value = backendTokenInput,
                         onValueChange = { backendTokenInput = it },
