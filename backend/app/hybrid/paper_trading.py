@@ -53,8 +53,13 @@ class PaperTradeSimulator:
     """Persistent local SQLite paper ledger; no broker, network or cloud access."""
 
     def __init__(self, database_path: str | Path = ":memory:") -> None:
-        self.database_path = str(database_path)
-        if self.database_path != ":memory:":
+        requested_path = str(database_path)
+        self._uri = requested_path == ":memory:"
+        self.database_path = (f"file:paper_trades_{uuid4().hex}?mode=memory&cache=shared"
+                              if self._uri else requested_path)
+        self._anchor = (sqlite3.connect(self.database_path, uri=True, timeout=10)
+                        if self._uri else None)
+        if not self._uri:
             Path(self.database_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
             db.execute("""
@@ -79,7 +84,7 @@ class PaperTradeSimulator:
             db.execute("CREATE INDEX IF NOT EXISTS idx_paper_status_expiry ON paper_trades(status, expires_at)")
 
     def _connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.database_path, timeout=10)
+        db = sqlite3.connect(self.database_path, timeout=10, uri=self._uri)
         db.row_factory = sqlite3.Row
         return db
 
