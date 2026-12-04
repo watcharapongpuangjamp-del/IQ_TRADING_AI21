@@ -1,100 +1,49 @@
 # Base AI Hybrid Module (PRACTICE milestone)
 
-This package establishes a provider-neutral boundary around independent IQ Option
-libraries: `iqair==1.0.0` and `iq-core==1.0.11`.
+Provider-neutral boundary around independent IQ Option libraries: `iqair==1.0.0`
+and `iq-core==1.0.11`.
 
-## Design rules
+## Safety and isolation
 
-- PRACTICE only. The initial contract has no REAL account mode or REAL execution path.
-- One active provider/session at a time. Disconnect the current provider before
-  selecting another. No client, WebSocket, token, profile, or mutable response state
-  is shared between adapters.
-- Each adapter imports its own upstream package and normalizes data at the boundary.
-- The AI/strategy layer must consume only `UnifiedBroker`, never provider internals.
-- No API package source is copied or merged into this repository.
-- A failed login or PRACTICE verification triggers best-effort adapter cleanup.
-- Capability declarations are not proof of live broker compatibility.
+- PRACTICE only; no REAL account mode or REAL execution path exists in this contract.
+- One active provider/session at a time. No client, WebSocket, token, profile, or
+  mutable response state is shared between adapters.
+- Each adapter owns its upstream services and normalizes provider entities at the edge.
+- A failed login or PRACTICE verification triggers best-effort cleanup.
+- No upstream API package source is copied into this repository.
+- Capability declarations and source inspection are not proof of live compatibility.
 
-## API package assessment
+## Five-package assessment
 
-| Package | Platform / runtime | Evidence in supplied source | Hybrid decision |
-|---|---|---|---|
-| iqair 1.0.0 | IQ Option, Python | Client, account-mode switching, balance, asset metadata, candles/streams, broker trade wrapper, trade state/P&L and close methods. README describes several modes as live-verified. | Primary candidate. Existing backend connector already wraps it; keep isolated. Live verification in this project is still pending. |
-| iq-core 1.0.11 | IQ Option, Python async | Auth/profile/account services; explicit PRACTICE account switch and active-account lookup; binary, digital, blitz and forex trade services; candle and instrument services. | Secondary candidate. PRACTICE login/account verification is implemented in adapter; candle/order normalization and integration tests remain pending. |
-| ejtraderiq-js | IQ Option, JavaScript / Node.js | JS login, accountType selection, candles, trade(), close(), balance and binary/digital selectors in source and README. | Do not import into Python. Consider only as a separately supervised Node.js adapter/process after security and protocol review. |
-| iqoptionapi | IQ Option, Python, older synchronous/threaded design | IQ_Option client, account/balance methods, active/instrument discovery, candles, binary/digital order channels, position/history channels. Source includes polling loops and broad exception handling. | Legacy fallback/reference only. Requires timeout, reconnect, thread-safety and current-protocol testing before any adapter. |
-| BinaryOptionsTools-v2 | PocketOption full support; CloseOption and ExpertOption partial; IQ Option roadmap | README explicitly labels IQ Option as “On Roadmap”; Python/Node bindings over Rust core and extensive PocketOption tests. | Exclude from IQ Option provider adapters. Revisit only if a separate PocketOption provider is intentionally added. |
-
-## Current implementation status
-
-| Area | iqair | iq-core |
+| Package | Source evidence | Decision |
 |---|---|---|
-| Separate adapter | Delegates to existing PRACTICE connector | Dedicated adapter with account selection |
-| Login | Existing connector | Implemented using AuthService |
-| PRACTICE verification | Existing connector verifies mode and balance | Checks active account type and finite balance |
-| Balance | Delegated to existing connector | Implemented after PRACTICE verification |
-| Candles | Delegated to existing connector | Not yet normalized |
-| Order execution / settlement | Existing connector has methods, not yet exposed by hybrid contract | Upstream services exist; adapter methods not yet exposed |
-| REAL execution | Not present in hybrid contract | Not present in hybrid contract |
+| iqair 1.0.0 | IQ Option Python client, account mode, balance, asset metadata, candles, trades and position state | Primary candidate; existing backend wrapper retained |
+| iq-core 1.0.11 | Async IQ Option auth/account, InstrumentService, CandleService, binary/digital/blitz/forex services | Secondary candidate; PRACTICE verification and read-only market data adapter implemented |
+| ejtraderiq-js | JavaScript IQ Option wrapper with account selection, candles and trade methods | Separate Node.js process only; not imported into Python |
+| iqoptionapi | Older synchronous/threaded IQ Option client with polling and broad exception handling | Legacy reference/fallback only; needs protocol and concurrency validation |
+| BinaryOptionsTools-v2 | Supplied README marks IQ Option as roadmap; primary support is PocketOption | Excluded from IQ Option adapters |
 
-## Known risks from source inspection
+## iq-core adapter
 
-- `iqoptionapi` contains synchronous busy-wait/polling patterns and broad exception
-  suppression. A direct call from the async backend could block its event loop.
-- `ejtraderiq-js` is a separate runtime and must not share WebSocket/session objects
-  with Python adapters.
-- `iq-core` trade-status service returns a false/empty result for some exceptions;
-  the adapter must preserve transport errors separately from “not found”.
-- The supplied BinaryOptionsTools-v2 README does not support an IQ Option integration
-  claim. Its IQ Option support is listed as roadmap only.
+- Authenticates through `AuthService.login()`.
+- Explicitly selects `AccountType.PRACTICE` and verifies active account type and balance.
+- Instantiates `CandleService(websocket)` and `InstrumentService(websocket)`; these are not Profile-owned services.
+- `get_assets()` fetches the instrument catalogue and returns normalized `Asset` objects.
+- `get_candles()` maps supported timeframe labels to seconds and returns normalized `Candle` objects.
+- Candle limit is bounded to 1..1000; unsupported timeframe labels fail closed.
+- iq-core constructs candle datetimes with `datetime.fromtimestamp()`, yielding naive host-local datetimes. Adapter therefore accepts an explicit `naive_candle_timezone` (defaults to UTC for UTC-hosted backend deployments). Configure it to the actual host timezone if the process is not UTC.
 
-The existing backend connector is retained unchanged. This milestone is an
-architectural extraction and source review, not a claim that broker execution has
-passed live Practice tests.
+## Remaining limitations
 
-## Next validation gates
+- CandleService in iq-core catches exceptions and returns an empty list in several failure cases. Empty data therefore cannot always distinguish “no candles” from upstream failure; do not interpret it as a successful market-data response without telemetry.
+- The iq-core adapter currently exposes read-only assets, candles and balance. No order submission or settlement methods are wired into UnifiedBroker.
+- No live broker test or GitHub Actions result is claimed by this change.
+- Order state reconciliation must preserve the difference between not-found, transport failure, and unknown status before any retry logic is enabled.
 
-1. Add mocked tests for failed verification cleanup and provider isolation.
-2. Validate iq-core candle timestamps/OHLC and instrument identity normalization.
-3. Define explicit order acknowledgement, open/pending/closed/settled states and
-   distinguish “not found” from transport/API failure.
-4. Add opt-in Practice execution tests only after read-only connection and market
-   data tests pass.
+## Next gates
 
-
-## Milestone 2: normalized domain boundary
-
-Added provider-neutral models in `models.py`:
-
-- `Asset`: provider-scoped identity, symbol, market kind and availability.
-- `Candle`: Decimal OHLC values, timeframe and timezone-aware timestamp.
-- `Payout`: percentage rate with market type, expiry and observation time.
-- `OrderSnapshot`: stable order identity, lifecycle state, amount, direction and P&L.
-
-Pure conversion helpers in `normalizers.py` currently cover inspected iq-core Candle
-and Instrument entities, iqair Candle payloads and iqair Position / iq-core
-TradeResult lifecycle records.
-
-### Normalization constraints
-
-- Provider IDs are namespaced by provider; identical numeric IDs from two APIs are
-  not assumed to identify the same asset or order.
-- Candle timestamps are converted to timezone-aware UTC. The iq-core Candle entity
-  itself uses a naive `datetime.fromtimestamp()`; conversion therefore uses the
-  host-local timezone semantics of the source object before converting to UTC.
-- OHLC consistency and positive timeframe are validated at model construction.
-- iqair `closed` positions map to WON/LOST only when the close reason supports it;
-  other closed reasons map to CLOSED, not a guessed win/loss.
-- iq-core TradeResult represents a completed trade and maps WIN/LOOSE/DRAW to
-  terminal lifecycle states.
-- Payout is represented in percentage points (for example, 85 means 85%). No
-  cross-provider payout adapter has been enabled yet because source methods use
-  different payloads and expiry semantics.
-
-### Not implemented yet
-
-The normalized models do not imply that order submission is enabled. The hybrid
-UnifiedBroker protocol still exposes only session, balance and candle methods.
-No automatic retry is allowed for order submission until idempotency and
-post-timeout reconciliation are implemented. Live Practice order acceptance,
-status polling and settlement remain unverified.
+1. Add adapter-level tests with mocked AuthService, CandleService and InstrumentService.
+2. Preserve upstream candle errors distinctly from empty results where the library permits.
+3. Normalize payout metadata and validate instrument tradability.
+4. Implement idempotent order submission and reconciliation only after read-only tests pass.
+5. Run unit tests and Practice read-only integration tests before enabling any Practice order route.
