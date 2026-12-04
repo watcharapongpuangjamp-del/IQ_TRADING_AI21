@@ -91,3 +91,27 @@ strategy vote metadata, then permits one immutable outcome label (WIN/LOSS/DRAW/
 UNKNOWN) with optional decimal PnL. This is local persistence only; it does not send data
 to cloud services. It does not itself train or update model weights. Outcome labels should
 be populated only from verified settlement records, not from the model's prediction.
+
+
+## Historical backtesting and adaptive validation
+
+`BacktestEngine` is an offline simulator with explicit assumptions: signal at candle close,
+entry at that close, settlement after a configured number of complete candles, fixed stake,
+and binary payout. It reports trade count, wins/losses/draws, win rate, net PnL, profit factor,
+maximum absolute peak-to-trough drawdown and expectancy. It has no broker connection.
+
+The simulator builds features from candles up to and including the signal candle only;
+future candles are used solely to settle the simulated outcome. It rejects mixed series and
+duplicate timestamps. The current implementation does not model spread, slippage, latency,
+payout changes, rejected orders or execution price differences. Results are research
+estimates, not expected live performance.
+
+`walk_forward_folds` creates chronological train/test windows without random shuffling.
+Training and test windows are disjoint within each fold; rolling folds may reuse historical
+observations as training data in later folds. Tune thresholds and adaptive weights only on
+the training portion, then evaluate on the following test portion.
+
+`AdaptiveWeighting` computes smoothed, bounded strategy weights from completed training
+outcomes. These weights can be supplied to `EnsembleEngine`; unknown strategies default to
+weight 1.0. Never calculate weights from the same test window used to report out-of-sample
+performance. No automatic model-weight update or DQN training is implemented yet.
