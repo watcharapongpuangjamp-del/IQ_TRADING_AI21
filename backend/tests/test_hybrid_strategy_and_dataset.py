@@ -121,3 +121,25 @@ def test_ensemble_rejects_invalid_adaptive_weights():
         pass
     else:
         raise AssertionError("Zero strategy weight must fail")
+
+
+def test_dataset_exports_only_verified_directional_win_loss_labels(tmp_path):
+    store = DecisionDataset(tmp_path / "training.sqlite3")
+    featureset = features()
+    win_id = store.record(signal=signal(), features=featureset)
+    store.label_outcome(win_id, outcome="WIN", pnl="8")
+    loss_signal = AISignal(
+        provider="iq-core", asset_id="76", timeframe_seconds=60,
+        action=SignalAction.PUT, confidence=0.7, generated_at=NOW,
+        expires_at=NOW + timedelta(seconds=60), model_id="model-v1",
+    )
+    loss_id = store.record(signal=loss_signal, features=featureset)
+    store.label_outcome(loss_id, outcome="LOSS", pnl="-10")
+    draw_id = store.record(signal=signal(), features=featureset)
+    store.label_outcome(draw_id, outcome="DRAW", pnl="0")
+
+    rows = store.load_training_examples(provider="iq-core", asset_id="76", timeframe_seconds=60)
+    assert len(rows) == 2
+    assert {row.label for row in rows} == {0, 1}
+    assert rows[0].values["action_call"] == 1.0
+    assert rows[1].values["action_put"] == 1.0
