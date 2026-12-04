@@ -97,3 +97,26 @@ def test_gateway_rejects_naive_timestamps_and_missing_model_id():
     result = SignalGateway().validate(signal, features, now=NOW)
     assert result.decision == SignalDecision.REJECTED
     assert {"NAIVE_SIGNAL_TIMESTAMP", "MISSING_MODEL_ID"} <= set(result.reasons)
+
+
+
+def test_gateway_rejects_stale_or_future_features():
+    features = eligible_features()
+    stale = replace(features, generated_at=NOW - timedelta(seconds=300))
+    result = SignalGateway().validate(valid_signal(stale), stale, now=NOW)
+    assert "STALE_FEATURES" in result.reasons
+
+    future = replace(features, generated_at=NOW + timedelta(seconds=5))
+    result = SignalGateway().validate(valid_signal(future), future, now=NOW)
+    assert "FUTURE_FEATURES" in result.reasons
+
+
+def test_gateway_rejects_signal_generated_before_its_features():
+    features = eligible_features()
+    signal = replace(
+        valid_signal(features),
+        generated_at=NOW - timedelta(seconds=1),
+        expires_at=NOW + timedelta(seconds=30),
+    )
+    result = SignalGateway().validate(signal, features, now=NOW)
+    assert "SIGNAL_PRECEDES_FEATURES" in result.reasons
