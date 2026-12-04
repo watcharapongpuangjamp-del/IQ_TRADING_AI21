@@ -224,7 +224,7 @@ private fun PaperTradeRow(trade: PaperTradeDto) {
 }
 
 private fun number(value: Double): String = String.format(Locale.US, "%.2f", value)
-private fun percent(value: Double): String = String.format(Locale.US, "%.1f%%", value)
+private fun percent(value: Double): String = String.format(Locale.US, "%.1f%%", value * 100.0)
 private fun money(value: String): String = value.toDoubleOrNull()?.let { String.format(Locale.US, "%.2f", it) } ?: value
 private fun timeframeLabel(seconds: Int): String = when (seconds) {
     60 -> "1m"
