@@ -217,6 +217,12 @@ interface FastApiTradingApi {
         @Body payload: SelectStrategyRequestDto
     ): Response<StrategySelectionReportDto>
 
+    @GET("api/v1/hybrid/paper/performance")
+    suspend fun getPaperPerformance(
+        @Header("Authorization") authHeader: String?,
+        @Query("recent_limit") recentLimit: Int = 25
+    ): Response<PaperPerformanceDashboardDto>
+
     @GET("api/v1/trading/performance")
     suspend fun getTradingPerformance(
         @Header("Authorization") authHeader: String?,
@@ -963,6 +969,22 @@ class BackendConnectorClient {
         dryRunAdapter.fromJson(rawJson)
     } catch (_: Exception) {
         null
+    }
+
+    suspend fun fetchPaperPerformance(
+        baseUrl: String,
+        bearerToken: String?,
+        recentLimit: Int = 25
+    ): Result<PaperPerformanceDashboardDto> = safeCall {
+        val response = buildApi(baseUrl).getPaperPerformance(
+            buildAuthHeader(baseUrl, bearerToken),
+            recentLimit.coerceIn(1, 200)
+        )
+        if (response.isSuccessful && response.body() != null) {
+            response.body()!!
+        } else {
+            throw IllegalStateException("Paper performance HTTP ${response.code()}")
+        }
     }
 
     suspend fun fetchTradingPerformance(
