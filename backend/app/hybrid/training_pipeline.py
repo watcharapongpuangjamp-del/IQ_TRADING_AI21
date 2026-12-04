@@ -218,6 +218,13 @@ class ChampionChallengerGate:
                 champion_metrics: ModelMetrics | None,
                 challenger_metrics: ModelMetrics) -> ChallengerReport:
         reasons = []
+        for label, metrics in (("CHALLENGER", challenger_metrics), ("CHAMPION", champion_metrics)):
+            if metrics is None:
+                continue
+            if metrics.samples < 1 or not math.isfinite(metrics.accuracy) or not 0 <= metrics.accuracy <= 1:
+                reasons.append(f"INVALID_{label}_METRICS")
+            if not math.isfinite(metrics.log_loss) or metrics.log_loss < 0:
+                reasons.append(f"INVALID_{label}_LOG_LOSS")
         if challenger_metrics.samples < self.minimum_samples:
             reasons.append("INSUFFICIENT_HOLDOUT_SAMPLES")
         if champion_id is None:
