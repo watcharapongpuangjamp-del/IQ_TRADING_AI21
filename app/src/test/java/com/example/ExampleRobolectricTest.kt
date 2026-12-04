@@ -36,5 +36,6 @@ class ExampleRobolectricTest {
     }
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("nav_terminal").assertExists()
+    composeTestRule.onNodeWithTag("nav_paper_performance").assertExists()
   }
 }
