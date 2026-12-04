@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from datetime import timezone
 from typing import Any
 
 from .models import (
@@ -25,7 +26,7 @@ def normalize_iq_core_candle(raw: Any, *, asset_id: str, timeframe_seconds: int)
         provider="iq-core==1.0.11",
         asset_id=str(asset_id),
         timeframe_seconds=int(timeframe_seconds),
-        timestamp=raw.from_time.replace(tzinfo=raw.from_time.tzinfo) if raw.from_time.tzinfo else raw.from_time.astimezone(),
+        timestamp=raw.from_time.astimezone(timezone.utc),
         open=_decimal(raw.open, field="open"),
         high=_decimal(raw.high, field="high"),
         low=_decimal(raw.low, field="low"),
