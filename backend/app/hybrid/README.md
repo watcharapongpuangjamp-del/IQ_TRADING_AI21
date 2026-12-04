@@ -178,3 +178,12 @@ those separate gates.
 
 Calibration quality, temporal stability, and action-conditioned sample coverage still need
 out-of-sample evaluation. A calibrated probability is not proof of profitable execution.
+
+
+## Isolated paper trading
+
+`PaperTradeSimulator` provides an in-memory lifecycle for simulated binary trades:
+submit a non-HOLD signal with an entry price, stake, payout and expiry, then settle only
+after the expiry timestamp using a supplied exit price. It calculates WIN/LOSS/DRAW and
+simulated PnL. It has no broker adapter, network calls or durable storage. It is a test
+harness, not evidence of execution quality or a substitute for a verified settlement feed.
