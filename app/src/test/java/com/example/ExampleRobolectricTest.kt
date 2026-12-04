@@ -351,4 +351,41 @@ class ExampleRobolectricTest {
     }
     composeTestRule.onNodeWithText("TERMINAL COMMAND CONSOLE").assertExists()
   }
+
+  @Test
+  fun `terminal shows practice auto trade guard banner and strategy studio shows adaptive health badges`() {
+    composeTestRule.setContent {
+      IQTradingTheme {
+        AppNavigation()
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("auth_quick_demo_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("terminal_lazy_column").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    composeTestRule.onNodeWithTag("terminal_lazy_column")
+      .performScrollToNode(hasTestTag("terminal_execution_card"))
+    composeTestRule.onNodeWithTag("auto_trade_guard_banner").performScrollTo().assertExists()
+    composeTestRule.onNodeWithText("SIM/PRACTICE LOCK").assertExists()
+
+    composeTestRule.onNodeWithTag("auto_trade_switch").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("confirm_auto_trade_button").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("confirm_auto_trade_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("auto_trade_guard_banner").assertExists()
+
+    composeTestRule.onNodeWithTag("nav_strategy").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("ai_strategy_selector_card").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("ai_strategy_selector_card").assertExists()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("strategy_health_ema_trend_following").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("strategy_health_ema_trend_following").assertExists()
+  }
 }

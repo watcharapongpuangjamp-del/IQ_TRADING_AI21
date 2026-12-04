@@ -566,7 +566,13 @@ data class StrategyModuleDto(
     val regime_fit_score: Double = 0.5,
     val selection_score: Double = 50.0,
     val selected: Boolean = false,
-    val default_config: StrategyParametersDto
+    val default_config: StrategyParametersDto,
+    val bayesian_expected_value: Double? = null,
+    val empirical_settled_trades: Int = 0,
+    val empirical_win_rate: Double? = null,
+    val regime_empirical_trades: Int = 0,
+    val regime_empirical_win_rate: Double? = null,
+    val health_status: String = "WARMING"
 ) {
     fun toDomain(userId: String = ""): StrategyModuleSummary = StrategyModuleSummary(
         strategyId = strategy_id,
@@ -603,7 +609,13 @@ data class StrategyModuleDto(
             bbStdDev = default_config.bb_std_dev,
             minConfidence = default_config.min_confidence,
             active = true
-        )
+        ),
+        bayesianExpectedValue = bayesian_expected_value ?: expected_value,
+        empiricalSettledTrades = empirical_settled_trades,
+        empiricalWinRate = empirical_win_rate ?: win_rate,
+        regimeEmpiricalTrades = regime_empirical_trades,
+        regimeEmpiricalWinRate = regime_empirical_win_rate ?: win_rate,
+        healthStatus = com.example.model.StrategyHealthStatus.safeValueOf(health_status)
     )
 }
 

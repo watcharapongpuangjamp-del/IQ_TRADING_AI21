@@ -119,6 +119,12 @@ class StrategyModuleProfile:
     selection_score: float
     selected: bool = False
     default_config: StrategyConfig = field(default_factory=StrategyConfig)
+    bayesian_expected_value: float = 0.0
+    empirical_settled_trades: int = 0
+    empirical_win_rate: float = 50.0
+    regime_empirical_trades: int = 0
+    regime_empirical_win_rate: float = 50.0
+    health_status: str = "WARMING"
 
 
 @dataclass(frozen=True)

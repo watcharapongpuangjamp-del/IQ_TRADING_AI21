@@ -1,6 +1,6 @@
 from dataclasses import dataclass, replace
 import math
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from app.domain import (
     MarketRegime,
@@ -375,10 +375,11 @@ class StrategySelectionEngine:
         template: _StrategyTemplate,
         candles: Sequence[Dict[str, float]],
         orders: Sequence[object],
+        current_regime: Optional[MarketRegime] = None,
         payout_rate: float = 0.85,
-    ) -> Dict[str, float]:
+    ) -> Dict[str, Any]:
         ordered = sorted((dict(c) for c in candles), key=lambda x: int(x["timestamp"]))
-        outcomes: List[float] = []
+        wf_outcomes: List[float] = []
 
         # 1. Strictly causal walk-forward evaluation on historical candles
         if len(ordered) >= 40:
@@ -391,19 +392,52 @@ class StrategySelectionEngine:
                 entry_price = float(ordered[idx + 1]["open"])
                 exit_price = float(ordered[idx + 2]["close"])
                 won = (exit_price > entry_price) if direction == TradeDirection.CALL else (exit_price < entry_price)
-                outcomes.append(payout_rate if won else -1.0)
+                wf_outcomes.append(payout_rate if won else -1.0)
 
-        # 2. Blend recorded settled live/sim order outcomes matching this strategy if present
+        # 2. Separate settled empirical outcomes (overall + current regime)
+        empirical_outcomes: List[float] = []
+        regime_outcomes: List[float] = []
         for order in orders:
             status_val = getattr(order, "status", "")
             if status_val not in (TradeStatus.WON.value, TradeStatus.LOST.value):
                 continue
             note = str(getattr(order, "message", "") or "").lower()
-            if template.name.lower() in note or template.strategy_id.lower() in note:
+            strat_field = str(getattr(order, "strategy_name", "") or "").lower()
+            if (
+                template.name.lower() in note
+                or template.strategy_id.lower() in note
+                or template.name.lower() == strat_field
+                or template.strategy_id.lower() == strat_field
+            ):
                 stake = max(1.0, float(getattr(order, "amount", 25.0) or 25.0))
-                outcomes.append(float(getattr(order, "pnl", 0.0) or 0.0) / stake)
+                norm_ret = float(getattr(order, "pnl", 0.0) or 0.0) / stake
+                empirical_outcomes.append(norm_ret)
+                order_regime = str(getattr(order, "market_regime", "") or "").upper()
+                if current_regime is not None and order_regime == current_regime.value:
+                    regime_outcomes.append(norm_ret)
 
+        outcomes = wf_outcomes + empirical_outcomes
         sample_count = len(outcomes)
+        wf_ev = (sum(wf_outcomes) / len(wf_outcomes)) if wf_outcomes else 0.0
+        prior_k = 8.0
+        emp_n = len(empirical_outcomes)
+        bayesian_ev = (wf_ev * prior_k + sum(empirical_outcomes)) / (prior_k + emp_n) if (wf_outcomes or emp_n > 0) else 0.0
+
+        emp_win_rate = (sum(1 for x in empirical_outcomes if x > 0) / emp_n * 100.0) if emp_n > 0 else (
+            (sum(1 for x in wf_outcomes if x > 0) / len(wf_outcomes) * 100.0) if wf_outcomes else 50.0
+        )
+        reg_n = len(regime_outcomes)
+        reg_win_rate = (sum(1 for x in regime_outcomes if x > 0) / reg_n * 100.0) if reg_n > 0 else emp_win_rate
+
+        recent_4 = empirical_outcomes[-4:]
+        recent_4_losses = sum(1 for x in recent_4 if x <= 0)
+        if emp_n >= 4 and (bayesian_ev < -0.18 or recent_4_losses >= 3):
+            health_status = "DEGRADED"
+        elif bayesian_ev >= 0.03 and (emp_n >= 3 or (len(wf_outcomes) >= 4 and (sum(1 for x in wf_outcomes if x > 0) / len(wf_outcomes)) >= 0.54)):
+            health_status = "OPTIMAL"
+        else:
+            health_status = "WARMING"
+
         if sample_count == 0:
             return {
                 "win_rate": 50.0,
@@ -411,6 +445,12 @@ class StrategySelectionEngine:
                 "max_drawdown": 0.0,
                 "sample_count": 0,
                 "expected_value": 0.0,
+                "bayesian_expected_value": 0.0,
+                "empirical_settled_trades": 0,
+                "empirical_win_rate": 50.0,
+                "regime_empirical_trades": 0,
+                "regime_empirical_win_rate": 50.0,
+                "health_status": "WARMING",
             }
 
         wins = sum(1 for x in outcomes if x > 0)
@@ -440,6 +480,12 @@ class StrategySelectionEngine:
             "max_drawdown": round(max_drawdown_pct, 2),
             "sample_count": sample_count,
             "expected_value": round(expected_value, 4),
+            "bayesian_expected_value": round(bayesian_ev, 4),
+            "empirical_settled_trades": emp_n,
+            "empirical_win_rate": round(emp_win_rate, 2),
+            "regime_empirical_trades": reg_n,
+            "regime_empirical_win_rate": round(reg_win_rate, 2),
+            "health_status": health_status,
         }
 
     def evaluate_all_strategies(
@@ -450,25 +496,33 @@ class StrategySelectionEngine:
     ) -> List[StrategyModuleProfile]:
         profiles: List[StrategyModuleProfile] = []
         for template in _STRATEGY_TEMPLATES:
-            metrics = self._walk_forward_metrics(template, candles, orders)
+            metrics = self._walk_forward_metrics(template, candles, orders, current_regime=current_regime)
             regime_fit = self._compute_regime_fit(template.target_regimes, current_regime)
 
             sample_count = int(metrics["sample_count"])
             sample_weight = min(1.0, sample_count / 12.0)
-            ev_component = max(-1.0, min(1.0, metrics["expected_value"])) * sample_weight
-            pf_component = min(2.0, metrics["profit_factor"]) / 2.0 * sample_weight
-            dd_penalty = min(0.4, metrics["max_drawdown"] / 100.0)
+            bayes_ev = float(metrics["bayesian_expected_value"])
+            ev_component = max(-1.0, min(1.0, bayes_ev)) * sample_weight
+            pf_component = min(2.0, float(metrics["profit_factor"])) / 2.0 * sample_weight
+            dd_penalty = min(0.45, float(metrics["max_drawdown"]) / 100.0)
+            reg_trades = int(metrics["regime_empirical_trades"])
+            reg_wr = float(metrics["regime_empirical_win_rate"])
+            regime_bonus = (max(-0.35, min(0.35, (reg_wr - 54.0) / 46.0)) * 14.0) if reg_trades >= 3 else 0.0
+            health = str(metrics["health_status"])
+            health_penalty = 18.0 if health == "DEGRADED" else (-4.0 if health == "OPTIMAL" else 0.0)
 
             selection_score = round(
                 max(
                     0.0,
                     min(
                         100.0,
-                        (regime_fit * 55.0)
-                        + (ev_component * 20.0)
-                        + (pf_component * 22.0)
+                        (regime_fit * 52.0)
+                        + (ev_component * 22.0)
+                        + (pf_component * 20.0)
                         + (sample_weight * 8.0)
-                        - (dd_penalty * 15.0),
+                        + regime_bonus
+                        - (dd_penalty * 16.0)
+                        - health_penalty,
                     ),
                 ),
                 2,
@@ -492,6 +546,12 @@ class StrategySelectionEngine:
                     selection_score=selection_score,
                     selected=False,
                     default_config=template.default_config,
+                    bayesian_expected_value=bayes_ev,
+                    empirical_settled_trades=int(metrics["empirical_settled_trades"]),
+                    empirical_win_rate=float(metrics["empirical_win_rate"]),
+                    regime_empirical_trades=reg_trades,
+                    regime_empirical_win_rate=reg_wr,
+                    health_status=health,
                 )
             )
         return profiles
@@ -504,15 +564,17 @@ class StrategySelectionEngine:
     ) -> StrategySelectionReport:
         evaluated = self.evaluate_all_strategies(candles, current_regime, orders)
         if self._auto_select:
-            chosen = max(evaluated, key=lambda p: (p.selection_score, p.regime_fit_score, p.expected_value))
+            non_degraded = [p for p in evaluated if p.health_status != "DEGRADED"]
+            pool = non_degraded if non_degraded else evaluated
+            chosen = max(pool, key=lambda p: (p.selection_score, p.regime_fit_score, p.bayesian_expected_value))
             self._selected_strategy_id = chosen.strategy_id
             reason = (
                 f"Auto-selected '{chosen.name}' for regime {current_regime.value} "
-                f"(score {chosen.selection_score:.1f}, fit {chosen.regime_fit_score:.2f}, EV {chosen.expected_value:+.3f})"
+                f"(score {chosen.selection_score:.1f}, bayes EV {chosen.bayesian_expected_value:+.3f}, {chosen.health_status})"
             )
         else:
             chosen = next((p for p in evaluated if p.strategy_id == self._selected_strategy_id), evaluated[0])
-            reason = f"Manually pinned strategy '{chosen.name}' (regime {current_regime.value})"
+            reason = f"Manually pinned strategy '{chosen.name}' (regime {current_regime.value}, {chosen.health_status})"
 
         marked = [replace(p, selected=(p.strategy_id == chosen.strategy_id)) for p in evaluated]
         marked.sort(key=lambda p: (not p.selected, -p.selection_score))

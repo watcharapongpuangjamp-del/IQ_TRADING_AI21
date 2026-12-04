@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -55,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.engine.LocalMlModelEngine
+import com.example.model.AutoTradeGuardStatus
 import com.example.model.DriftStatus
 import com.example.model.ExecutionMode
 import com.example.model.ExecutionStage
@@ -114,8 +116,16 @@ fun TerminalScreen(
     if (showAutoTradeWarningDialog) {
         AlertDialog(
             onDismissRequest = { showAutoTradeWarningDialog = false },
-            title = { Text("ยืนยันเปิดใช้งาน Auto-Trading (SIMULATION)") },
-            text = { Text("ระบบจะทำการเทรดอัตโนมัติเฉพาะในบัญชี Practice (SIMULATION) เท่านั้น โดยอิงตามสัญญาณ ML และผ่านการตรวจสอบ Risk Guard อย่างเคร่งครัด ต้องการเปิดใช้งานหรือไม่?") },
+            title = { Text("ยืนยันเปิดใช้งาน Auto-Trading (Practice Only)") },
+            text = {
+                Text(
+                    "ระบบจะล็อกการเทรดอัตโนมัติเฉพาะบัญชี Practice (SIMULATION) เท่านั้น พร้อมเงื่อนไขป้องกันความเสี่ยง:\n" +
+                        "• Calibrated Probability ขั้นต่ำ ≥ 56%\n" +
+                        "• เปิดค้างได้สูงสุด 1 ไม้ต่อรอบ และพักอย่างน้อย 45 วินาที\n" +
+                        "• ลดขนาดไม้ลง 50% อัตโนมัติเมื่อตลาดผันผวนสูงหรือเพิ่งแพ้\n" +
+                        "• ตรวจสอบผ่าน Risk Engine ทุกคำสั่ง ต้องการเปิดใช้งานหรือไม่?"
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -807,6 +817,85 @@ fun TerminalScreen(
                             ),
                             modifier = Modifier.testTag("auto_trade_switch")
                         )
+                    }
+
+                    val guard = terminalState.autoTradeGuard
+                    val (guardBg, guardTint) = when (guard.status) {
+                        AutoTradeGuardStatus.ARMED -> tradingColors.bullishContainer to tradingColors.bullish
+                        AutoTradeGuardStatus.WAIT_SIGNAL -> tradingColors.cyanContainer to tradingColors.cyan
+                        AutoTradeGuardStatus.COOLDOWN -> tradingColors.warningContainer to tradingColors.warning
+                        AutoTradeGuardStatus.RISK_BLOCKED -> tradingColors.bearishContainer to tradingColors.bearish
+                        AutoTradeGuardStatus.DISARMED -> tradingColors.surfaceCanvas to MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Surface(
+                        color = guardBg,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, guardTint.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auto_trade_guard_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Practice Guard: ${guard.status.labelTh}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = guardTint
+                                )
+                                Surface(
+                                    color = tradingColors.surfaceElevated,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, guardTint.copy(alpha = 0.35f))
+                                ) {
+                                    Text(
+                                        text = if (guard.practiceLocked) "SIM/PRACTICE LOCK" else "MODE BLOCKED",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = guardTint,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "กลยุทธ์: ${guard.activeStrategyName} • ไม้แนะนำ $${String.format("%.2f", guard.recommendedStake)} • Prob ≥ ${(guard.minProbabilityFloor * 100).toInt()}% • วันนี้ ${guard.todayAutoTradesCount} ไม้",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (guard.cooldownRemainingSec > 0L) {
+                                    "${guard.reason} (เหลือ ${guard.cooldownRemainingSec}s)"
+                                } else {
+                                    guard.reason
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = !terminalState.lastStrategySwitchNotice.isNullOrBlank()) {
+                        Surface(
+                            color = tradingColors.cyanContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, tradingColors.cyan.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("strategy_switch_notice")
+                        ) {
+                            Text(
+                                text = terminalState.lastStrategySwitchNotice.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tradingColors.cyan,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
                     }
 
                     // 11-stage Pipeline Status Indicator

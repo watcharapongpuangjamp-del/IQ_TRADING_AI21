@@ -19,12 +19,15 @@ import com.example.engine.LocalStrategySelectorEngine
 import com.example.engine.MarketSimulationEngine
 import com.example.engine.MultiTimeframeLocalEngine
 import com.example.engine.PerformanceAnalyticsEngine
+import com.example.engine.PracticeAutoTradeGuard
 import com.example.engine.RiskManagementEngine
 import com.example.engine.SignalEngine
 import com.example.engine.SystemDiagnosticsRunner
 import com.example.engine.TechnicalAnalysisEngine
 import com.example.engine.ParsedTerminalCommand
 import com.example.engine.TerminalCommandEngine
+import com.example.model.AutoTradeGuardState
+import com.example.model.AutoTradeGuardStatus
 import com.example.model.BackendHealthState
 import com.example.model.BackendOrderSummary
 import com.example.model.BacktestReport
@@ -56,6 +59,8 @@ import com.example.model.SUPPORTED_INSTRUMENTS
 import com.example.model.SelectableMlModel
 import com.example.model.SignalAnalysis
 import com.example.model.StrategyConfig
+import com.example.model.StrategyHealthStatus
+import com.example.model.StrategyModuleSummary
 import com.example.model.StrategySelectionReport
 import com.example.model.StreamTransportMode
 import com.example.model.SystemDiagnosticsReport
@@ -121,6 +126,8 @@ data class TerminalUiState(
     val isStrategyBusy: Boolean = false,
     val autoSelectStrategy: Boolean = true,
     val pinnedStrategyId: String? = null,
+    val autoTradeGuard: AutoTradeGuardState = AutoTradeGuardState(),
+    val lastStrategySwitchNotice: String? = null,
     val wsState: WebSocketConnectionState = WebSocketConnectionState(),
     val activeModelDriftStatus: DriftStatus = DriftStatus.HEALTHY,
     val activeModelDriftScore: Double = 0.0,
@@ -312,6 +319,12 @@ class TradingViewModel(
     private var wsTickCounter = 0
     private var autoCycleCounter = 0
     private var lastAutoTradeCandleTs = 0L
+    private var lastAutoOrderAtMillis = 0L
+    private var todayAutoTradesCount = 0
+    private var lastAutoTradeDateKey: String = ""
+    private var lastEvaluatedSettledCount = -1
+    private var lastEvaluatedRegime: MarketRegime? = null
+    private var strategyEvalTickCounter = 0
 
     init {
         viewModelScope.launch {
@@ -843,20 +856,65 @@ class TradingViewModel(
         autoCycleCounter++
         val activePolicy = currentRiskPolicy()
         val term = _terminalState.value
-        val latestSignal = term.signalAnalysis
+        val mode = currentExecutionMode()
+
+        // Enforce strict Practice / SIMULATION lock for Auto-Trade
+        if (activePolicy.autoTradeEnabled && mode != ExecutionMode.SIMULATION) {
+            localRepository.saveRiskPolicy(activePolicy.copy(autoTradeEnabled = false))
+            _terminalState.update {
+                it.copy(
+                    autoTradeGuard = it.autoTradeGuard.copy(
+                        status = AutoTradeGuardStatus.RISK_BLOCKED,
+                        practiceLocked = false,
+                        reason = "ปิด Auto-Trade อัตโนมัติเนื่องจากอยู่นอกโหมด Practice / SIMULATION"
+                    )
+                )
+            }
+            _snackbarMessage.value = "ปิด Auto-Trade อัตโนมัติ: อนุญาตเฉพาะโหมด Practice / SIMULATION เท่านั้น"
+            return
+        }
+
+        val dateKey = localRepository.todayDateKey()
+        if (dateKey != lastAutoTradeDateKey) {
+            lastAutoTradeDateKey = dateKey
+            todayAutoTradesCount = 0
+        }
+
+        val selectedModule = term.strategyReport?.strategies?.firstOrNull { it.selected }
+        val now = System.currentTimeMillis()
+        val guardDecision = PracticeAutoTradeGuard.evaluate(
+            isAuthenticated = practiceSession.value.isAuthenticated,
+            executionMode = mode,
+            riskPolicy = activePolicy,
+            todaySummary = todaySummary(),
+            openExposure = activeOpenExposure(),
+            activeOpenTradesCount = activeOpenTradesCount(),
+            unresolvedOrdersCount = term.unresolvedOrdersCount,
+            replayActive = term.replayState?.active == true,
+            isOrderInFlight = term.isOrderInFlight,
+            dataQuality = term.dataQuality,
+            strategy = effectiveActiveStrategy(),
+            selectedModule = selectedModule,
+            signal = term.signalAnalysis,
+            mtfReport = term.mtfReport,
+            lastLossTimestampMillis = term.lastLossTimestampMillis,
+            lastAutoOrderAtMillis = lastAutoOrderAtMillis,
+            todayAutoTradesCount = todayAutoTradesCount,
+            nowMillis = now
+        )
+
+        _terminalState.update { it.copy(autoTradeGuard = guardDecision.guardState) }
+
         val latestCandleTs = term.candles.lastOrNull()?.timestampMillis ?: 0L
-        if (practiceSession.value.isAuthenticated &&
-            activePolicy.autoTradeEnabled &&
-            !activePolicy.emergencyStopped &&
-            term.replayState?.active != true &&
-            !term.isOrderInFlight &&
-            latestSignal != null &&
-            latestSignal.direction != TradeDirection.NO_TRADE &&
-            latestSignal.confidenceScore >= effectiveActiveStrategy().minConfidence &&
-            (latestCandleTs > lastAutoTradeCandleTs || autoCycleCounter % 5 == 0)
-        ) {
+        if (guardDecision.shouldExecute && (latestCandleTs > lastAutoTradeCandleTs || autoCycleCounter % 5 == 0)) {
             lastAutoTradeCandleTs = latestCandleTs
-            runTradePipeline(forcedDirection = null, isAuto = true)
+            lastAutoOrderAtMillis = now
+            todayAutoTradesCount += 1
+            runTradePipeline(
+                forcedDirection = null,
+                isAuto = true,
+                stakeOverride = guardDecision.guardState.recommendedStake
+            )
         }
     }
 
@@ -875,8 +933,8 @@ class TradingViewModel(
         transport: StreamTransportMode,
         remoteIntel: MarketIntelligenceResponseDto?
     ) {
-        val strategy = effectiveActiveStrategy()
-        val localSnapshot = TechnicalAnalysisEngine.analyze(candles, strategy)
+        val baseStrategy = effectiveActiveStrategy()
+        val localSnapshot = TechnicalAnalysisEngine.analyze(candles, baseStrategy)
         val remoteSnap = remoteIntel?.signal?.technical_snapshot
         val snapshot = if (remoteSnap != null) {
             localSnapshot.copy(
@@ -892,18 +950,67 @@ class TradingViewModel(
         } else {
             localSnapshot
         }
+
+        val allTrades = currentTrades()
+        val settledCount = allTrades.count {
+            it.status == TradeStatus.WON.name || it.status == TradeStatus.LOST.name
+        }
+        strategyEvalTickCounter++
+
+        val currentReport = _terminalState.value.strategyReport
+        val shouldReEvaluateStrategy = currentReport == null ||
+            transport == StreamTransportMode.LOCAL_SIMULATION ||
+            snapshot.regime != lastEvaluatedRegime ||
+            settledCount != lastEvaluatedSettledCount ||
+            strategyEvalTickCounter % 5 == 0
+
+        val updatedReport = if (shouldReEvaluateStrategy) {
+            lastEvaluatedRegime = snapshot.regime
+            lastEvaluatedSettledCount = settledCount
+            LocalStrategySelectorEngine.evaluate(
+                candles = candles,
+                currentRegime = snapshot.regime,
+                settledTrades = allTrades,
+                autoSelect = _terminalState.value.autoSelectStrategy,
+                pinnedStrategyId = _terminalState.value.pinnedStrategyId
+            )
+        } else {
+            currentReport
+        }
+
+        val selectedModule = updatedReport.strategies.firstOrNull { it.selected }
+        val resolvedStrategy = mergeStrategyWithModule(baseStrategy, selectedModule, _terminalState.value.autoSelectStrategy)
+
+        val switchNotice = if (
+            currentReport != null &&
+            updatedReport.autoSelected &&
+            updatedReport.selectedStrategyId != currentReport.selectedStrategyId
+        ) {
+            "AI สลับกลยุทธ์อัตโนมัติ: '${currentReport.selectedStrategyName}' → '${updatedReport.selectedStrategyName}' (${snapshot.regime.labelTh} • Bayes EV ${String.format("%+.3f", selectedModule?.bayesianExpectedValue ?: 0.0)})"
+        } else {
+            _terminalState.value.lastStrategySwitchNotice
+        }
+
         val activeSelectedId = selectedMlModelId.value
         val activeCatalogModel = selectableMlModels.value.firstOrNull { it.modelId == activeSelectedId }
-        val localMlSignal = LocalMlModelEngine.evaluate(candles, snapshot, strategy, activeSelectedId)
-        val signal = if (activeCatalogModel?.origin == MlModelOrigin.FASTAPI_BACKEND && remoteIntel?.signal != null) {
+        val localMlSignal = LocalMlModelEngine.evaluate(candles, snapshot, resolvedStrategy, activeSelectedId)
+        val baseSignal = if (activeCatalogModel?.origin == MlModelOrigin.FASTAPI_BACKEND && remoteIntel?.signal != null) {
             remoteIntel.signal.toDomain("${activeCatalogModel.displayName} (FastAPI ML)")
         } else {
             localMlSignal
         }
         val mtfReport = remoteIntel?.mtf_report?.toDomain()
-            ?: MultiTimeframeLocalEngine.evaluateLocalMtf(_terminalState.value.selectedInstrument, candles, strategy)
+            ?: MultiTimeframeLocalEngine.evaluateLocalMtf(_terminalState.value.selectedInstrument, candles, resolvedStrategy)
         val dataQuality = remoteIntel?.data_quality?.toDomain()
             ?: MultiTimeframeLocalEngine.inspectDataQuality(candles)
+
+        val signal = LocalStrategySelectorEngine.fuseStrategyAndMlSignal(
+            candles = candles,
+            strategy = resolvedStrategy,
+            mlSignal = baseSignal,
+            selectedModule = selectedModule,
+            mtfReport = mtfReport
+        )
 
         val policy = currentRiskPolicy()
         val todaySummary = todaySummary()
@@ -914,25 +1021,38 @@ class TradingViewModel(
             policy = policy,
             todaySummary = todaySummary,
             openExposure = openExposure,
-            requestedAmount = strategy.tradeAmount,
+            requestedAmount = resolvedStrategy.tradeAmount,
             direction = signal.direction,
             mode = mode,
             backendReadyForLive = _backendHealth.value.liveAuthorized,
             lastLossTimestampMillis = _terminalState.value.lastLossTimestampMillis
         )
 
-        val currentReport = _terminalState.value.strategyReport
-        val updatedReport = if (transport == StreamTransportMode.LOCAL_SIMULATION || currentReport == null) {
-            LocalStrategySelectorEngine.evaluate(
-                candles = candles,
-                currentRegime = snapshot.regime,
-                settledTrades = currentTrades(),
-                autoSelect = _terminalState.value.autoSelectStrategy,
-                pinnedStrategyId = _terminalState.value.pinnedStrategyId
-            )
-        } else {
-            currentReport
+        val dateKey = localRepository.todayDateKey()
+        if (dateKey != lastAutoTradeDateKey) {
+            lastAutoTradeDateKey = dateKey
+            todayAutoTradesCount = 0
         }
+
+        val guardDecision = PracticeAutoTradeGuard.evaluate(
+            isAuthenticated = practiceSession.value.isAuthenticated,
+            executionMode = mode,
+            riskPolicy = policy,
+            todaySummary = todaySummary,
+            openExposure = openExposure,
+            activeOpenTradesCount = activeOpenTradesCount(),
+            unresolvedOrdersCount = _terminalState.value.unresolvedOrdersCount,
+            replayActive = _terminalState.value.replayState?.active == true,
+            isOrderInFlight = _terminalState.value.isOrderInFlight,
+            dataQuality = dataQuality,
+            strategy = resolvedStrategy,
+            selectedModule = selectedModule,
+            signal = signal,
+            mtfReport = mtfReport,
+            lastLossTimestampMillis = _terminalState.value.lastLossTimestampMillis,
+            lastAutoOrderAtMillis = lastAutoOrderAtMillis,
+            todayAutoTradesCount = todayAutoTradesCount
+        )
 
         _terminalState.update {
             it.copy(
@@ -943,7 +1063,9 @@ class TradingViewModel(
                 dataQuality = dataQuality,
                 streamTransport = transport,
                 riskValidation = riskCheck,
-                strategyReport = updatedReport
+                strategyReport = updatedReport,
+                autoTradeGuard = guardDecision.guardState,
+                lastStrategySwitchNotice = switchNotice
             )
         }
     }
@@ -1919,6 +2041,11 @@ class TradingViewModel(
     fun toggleAutoTrade(enabled: Boolean) {
         viewModelScope.launch {
             val policy = currentRiskPolicy()
+            val mode = currentExecutionMode()
+            if (enabled && mode != ExecutionMode.SIMULATION) {
+                _snackbarMessage.value = "Auto-Trade อนุญาตเฉพาะโหมด Practice / SIMULATION เท่านั้น"
+                return@launch
+            }
             if (enabled && policy.emergencyStopped) {
                 _snackbarMessage.value = "กรุณาปลดล็อก Emergency Stop ก่อนเปิด Auto-Trade"
                 return@launch
@@ -1927,7 +2054,29 @@ class TradingViewModel(
             localRepository.saveRiskPolicy(updated)
                 .onSuccess {
                     syncRiskToBackendIfConnected(updated)
-                    _snackbarMessage.value = if (enabled) "เปิดระบบเทรดอัตโนมัติ (SIMULATION)" else "ปิดระบบเทรดอัตโนมัติแล้ว"
+                    val term = _terminalState.value
+                    val selectedModule = term.strategyReport?.strategies?.firstOrNull { it.selected }
+                    val guard = PracticeAutoTradeGuard.evaluate(
+                        isAuthenticated = practiceSession.value.isAuthenticated,
+                        executionMode = mode,
+                        riskPolicy = updated,
+                        todaySummary = todaySummary(),
+                        openExposure = activeOpenExposure(),
+                        activeOpenTradesCount = activeOpenTradesCount(),
+                        unresolvedOrdersCount = term.unresolvedOrdersCount,
+                        replayActive = term.replayState?.active == true,
+                        isOrderInFlight = term.isOrderInFlight,
+                        dataQuality = term.dataQuality,
+                        strategy = effectiveActiveStrategy(),
+                        selectedModule = selectedModule,
+                        signal = term.signalAnalysis,
+                        mtfReport = term.mtfReport,
+                        lastLossTimestampMillis = term.lastLossTimestampMillis,
+                        lastAutoOrderAtMillis = lastAutoOrderAtMillis,
+                        todayAutoTradesCount = todayAutoTradesCount
+                    )
+                    _terminalState.update { it.copy(autoTradeGuard = guard.guardState) }
+                    _snackbarMessage.value = if (enabled) "เปิดระบบเทรดอัตโนมัติ (Practice / SIMULATION)" else "ปิดระบบเทรดอัตโนมัติแล้ว"
                 }
                 .onFailure {
                     _snackbarMessage.value = "บันทึกสถานะ Auto-Trade ลง SQLite ไม่สำเร็จ: ${it.localizedMessage}"
@@ -2035,6 +2184,12 @@ class TradingViewModel(
                 if (res.isFailure) {
                     _snackbarMessage.value = "Backend ปฏิเสธการสลับโหมด: ${res.exceptionOrNull()?.localizedMessage}"
                     return@launch
+                }
+            }
+            if (targetMode != ExecutionMode.SIMULATION) {
+                val currentPolicy = currentRiskPolicy()
+                if (currentPolicy.autoTradeEnabled) {
+                    localRepository.saveRiskPolicy(currentPolicy.copy(autoTradeEnabled = false))
                 }
             }
             localRepository.updateUserBalanceAndMode(currentUserId, currentBalance(), targetMode, markSavedTimestamp = true)
@@ -2987,6 +3142,29 @@ class TradingViewModel(
         return list.firstOrNull { it.active } ?: list.firstOrNull() ?: StrategyConfig(userId = currentUserId)
     }
 
+    private fun mergeStrategyWithModule(
+        base: StrategyConfig,
+        selectedModule: StrategyModuleSummary?,
+        autoSelect: Boolean
+    ): StrategyConfig {
+        if (!autoSelect || selectedModule == null) return base
+        val modCfg = selectedModule.defaultConfig
+        return base.copy(
+            name = selectedModule.name,
+            rsiPeriod = modCfg.rsiPeriod,
+            rsiOversold = modCfg.rsiOversold,
+            rsiOverbought = modCfg.rsiOverbought,
+            emaFast = modCfg.emaFast,
+            emaSlow = modCfg.emaSlow,
+            macdFast = modCfg.macdFast,
+            macdSlow = modCfg.macdSlow,
+            macdSignal = modCfg.macdSignal,
+            bbPeriod = modCfg.bbPeriod,
+            bbStdDev = modCfg.bbStdDev,
+            minConfidence = maxOf(base.minConfidence, modCfg.minConfidence)
+        )
+    }
+
     private fun effectiveActiveStrategy(): StrategyConfig {
         val base = activeStrategy()
         val term = _terminalState.value
@@ -2996,11 +3174,22 @@ class TradingViewModel(
             TradingInvestmentMode.DIGITAL -> maxOf(term.selectedTimeframe.defaultExpirySec, 300)
             TradingInvestmentMode.FUTURE -> maxOf(term.selectedTimeframe.defaultExpirySec, 900)
         }
-        return base.copy(
+        val contextual = base.copy(
             instrument = term.selectedInstrument,
             timeframe = term.selectedTimeframe.code,
             expirySeconds = resolvedExpiry
         )
+        val selectedModule = term.strategyReport?.strategies?.firstOrNull { it.selected }
+        return mergeStrategyWithModule(contextual, selectedModule, term.autoSelectStrategy)
+    }
+
+    private fun activeOpenTradesCount(): Int {
+        val now = System.currentTimeMillis()
+        val staleCutoff = now - 30 * 60_000L
+        return currentTrades().count {
+            it.status == TradeStatus.OPEN.name &&
+                (pendingIqTrades.containsKey(it.id) || it.createdAtMillis >= staleCutoff)
+        }
     }
 
     private fun activeOpenExposure(): Double {
@@ -3319,7 +3508,13 @@ class TradingViewModel(
                 is ParsedTerminalCommand.AutoTrade -> {
                     when (parsed.action) {
                         "on", "enable", "true" -> {
-                            if (policy.emergencyStopped) {
+                            if (mode != ExecutionMode.SIMULATION) {
+                                appendCommandLog(
+                                    safeCommandText,
+                                    TerminalCommandStatus.ERROR,
+                                    listOf("Auto-Trade อนุญาตเฉพาะโหมด Practice / SIMULATION เท่านั้น")
+                                )
+                            } else if (policy.emergencyStopped) {
                                 appendCommandLog(
                                     safeCommandText,
                                     TerminalCommandStatus.ERROR,
@@ -3330,7 +3525,7 @@ class TradingViewModel(
                                 appendCommandLog(
                                     safeCommandText,
                                     TerminalCommandStatus.SUCCESS,
-                                    listOf("เปิด Auto-Trading (SIMULATION / Practice เท่านั้น) ผ่าน Risk Gate แล้ว")
+                                    listOf("เปิด Auto-Trading (SIMULATION / Practice เท่านั้น) ผ่าน PracticeAutoTradeGuard แล้ว")
                                 )
                             }
                         }
@@ -3342,7 +3537,10 @@ class TradingViewModel(
                             appendCommandLog(
                                 safeCommandText,
                                 TerminalCommandStatus.INFO,
-                                listOf("Auto-Trading: ${if (policy.autoTradeEnabled) "ON" else "OFF"} | Emergency Stop: ${if (policy.emergencyStopped) "ACTIVE" else "CLEAR"}")
+                                listOf(
+                                    "Auto-Trading: ${if (policy.autoTradeEnabled) "ON" else "OFF"} (${term.autoTradeGuard.status.labelTh}) • ${term.autoTradeGuard.reason}",
+                                    "Emergency Stop: ${if (policy.emergencyStopped) "ACTIVE" else "CLEAR"} | Recommended Stake: $${format2(term.autoTradeGuard.recommendedStake)}"
+                                )
                             )
                         }
                     }
@@ -3371,7 +3569,7 @@ class TradingViewModel(
                             "=== AI Strategy Selector (${if (report.autoSelected) "AUTO" else "PINNED"} • Regime: ${report.currentRegime.labelTh}) ==="
                         ) + report.strategies.map { m ->
                             val activeTag = if (m.selected) "[ACTIVE] " else ""
-                            "$activeTag${m.strategyId} (${m.name}) • Win ${format2(m.winRate)}% • PF ${format2(m.profitFactor)} • EV ${String.format("%+.2f", m.expectedValue)}"
+                            "$activeTag${m.strategyId} (${m.name}) • ${m.healthStatus.name} • BayesEV ${String.format("%+.3f", m.bayesianExpectedValue)} • Practice ${m.empiricalSettledTrades} ไม้"
                         }
                         appendCommandLog(safeCommandText, TerminalCommandStatus.INFO, lines)
                     } else if (arg.equals("auto", ignoreCase = true)) {

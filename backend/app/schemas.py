@@ -489,6 +489,12 @@ class StrategyModuleSchema(BaseModel):
     selection_score: float
     selected: bool = False
     default_config: StrategyParameters
+    bayesian_expected_value: float = 0.0
+    empirical_settled_trades: int = 0
+    empirical_win_rate: float = 50.0
+    regime_empirical_trades: int = 0
+    regime_empirical_win_rate: float = 50.0
+    health_status: str = "WARMING"
 
     @classmethod
     def from_domain(cls, item: StrategyModuleProfile) -> "StrategyModuleSchema":
@@ -509,6 +515,12 @@ class StrategyModuleSchema(BaseModel):
             regime_fit_score=item.regime_fit_score,
             selection_score=item.selection_score,
             selected=item.selected,
+            bayesian_expected_value=item.bayesian_expected_value,
+            empirical_settled_trades=item.empirical_settled_trades,
+            empirical_win_rate=item.empirical_win_rate,
+            regime_empirical_trades=item.regime_empirical_trades,
+            regime_empirical_win_rate=item.regime_empirical_win_rate,
+            health_status=item.health_status,
             default_config=StrategyParameters(
                 name=cfg.name,
                 instrument=cfg.instrument,

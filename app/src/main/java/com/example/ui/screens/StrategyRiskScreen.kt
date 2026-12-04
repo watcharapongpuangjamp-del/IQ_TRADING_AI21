@@ -50,6 +50,7 @@ import com.example.model.MlModelSummary
 import com.example.model.RiskPolicy
 import com.example.model.SelectableMlModel
 import com.example.model.StrategyConfig
+import com.example.model.StrategyHealthStatus
 import com.example.model.StrategyModuleSummary
 import com.example.model.StrategySelectionReport
 import com.example.model.Timeframe
@@ -683,16 +684,39 @@ private fun StrategyModuleCard(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                Surface(
-                    color = if (module.selected) tradingColors.bullishContainer else tradingColors.cyanContainer,
-                    shape = RoundedCornerShape(8.dp)
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = "Score ${String.format("%.1f", module.selectionScore)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (module.selected) tradingColors.bullish else tradingColors.cyan,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                    Surface(
+                        color = if (module.selected) tradingColors.bullishContainer else tradingColors.cyanContainer,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "Score ${String.format("%.1f", module.selectionScore)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (module.selected) tradingColors.bullish else tradingColors.cyan,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    val (healthBg, healthFg, healthLabel) = when (module.healthStatus) {
+                        StrategyHealthStatus.OPTIMAL -> Triple(tradingColors.bullishContainer, tradingColors.bullish, "OPTIMAL")
+                        StrategyHealthStatus.WARMING -> Triple(tradingColors.cyanContainer, tradingColors.cyan, "WARMING")
+                        StrategyHealthStatus.DEGRADED -> Triple(tradingColors.bearishContainer, tradingColors.bearish, "DEGRADED")
+                    }
+                    Surface(
+                        color = healthBg,
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.testTag("strategy_health_${module.strategyId}")
+                    ) {
+                        Text(
+                            text = healthLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = healthFg,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
 
@@ -727,6 +751,22 @@ private fun StrategyModuleCard(
                 )
                 Text(
                     text = "DD ${String.format("%.1f%%", module.maxDrawdown)} • EV ${String.format("%+.2f", module.expectedValue)} (n=${module.sampleCount})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Bayes EV ${String.format("%+.3f", module.bayesianExpectedValue)} • Practice ${String.format("%.0f%%", module.empiricalWinRate)} (${module.empiricalSettledTrades} ไม้)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tradingColors.cyan
+                )
+                Text(
+                    text = "Regime Win ${String.format("%.0f%%", module.regimeEmpiricalWinRate)} (n=${module.regimeEmpiricalTrades})",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

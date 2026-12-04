@@ -472,6 +472,38 @@ val SUPPORTED_INSTRUMENTS = listOf(
     InstrumentSpec("XAU/USD-OTC", "OTC", 2642.50, 1.95, 0.85, 2)
 )
 
+enum class StrategyHealthStatus(val labelTh: String) {
+    OPTIMAL("เหมาะกับตลาด (Optimal)"),
+    WARMING("กำลังเก็บตัวอย่าง (Warming)"),
+    DEGRADED("ประสิทธิภาพลดลง (Degraded)");
+
+    companion object {
+        fun safeValueOf(raw: String?): StrategyHealthStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: WARMING
+    }
+}
+
+enum class AutoTradeGuardStatus(val labelTh: String) {
+    DISARMED("ปิดใช้งาน"),
+    ARMED("พร้อมเทรดอัตโนมัติ (Practice)"),
+    WAIT_SIGNAL("รอสัญญาณผ่านเกณฑ์"),
+    COOLDOWN("พักรอจังหวะถัดไป"),
+    RISK_BLOCKED("ถูกบล็อกโดย Risk Guard")
+}
+
+data class AutoTradeGuardState(
+    val status: AutoTradeGuardStatus = AutoTradeGuardStatus.DISARMED,
+    val reason: String = "โหมด Auto-Trade ปิดอยู่",
+    val activeStrategyName: String = "Market Regime Adaptive",
+    val practiceLocked: Boolean = true,
+    val minProbabilityFloor: Double = 0.56,
+    val maxConcurrentAutoTrades: Int = 1,
+    val recommendedStake: Double = 25.0,
+    val cooldownRemainingSec: Long = 0L,
+    val todayAutoTradesCount: Int = 0,
+    val lastAutoOrderAtMillis: Long = 0L
+)
+
 data class StrategyModuleSummary(
     val strategyId: String,
     val name: String,
@@ -488,7 +520,13 @@ data class StrategyModuleSummary(
     val regimeFitScore: Double,
     val selectionScore: Double,
     val selected: Boolean,
-    val defaultConfig: StrategyConfig
+    val defaultConfig: StrategyConfig,
+    val bayesianExpectedValue: Double = expectedValue,
+    val empiricalSettledTrades: Int = 0,
+    val empiricalWinRate: Double = winRate,
+    val regimeEmpiricalTrades: Int = 0,
+    val regimeEmpiricalWinRate: Double = winRate,
+    val healthStatus: StrategyHealthStatus = StrategyHealthStatus.WARMING
 )
 
 data class StrategySelectionReport(

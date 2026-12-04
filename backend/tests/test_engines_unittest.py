@@ -1427,6 +1427,38 @@ class TestPurePythonEngines(unittest.TestCase):
 
         asyncio.run(run_retry_test())
 
+    def test_adaptive_strategy_bayesian_shrinkage_and_degradation_rotation(self) -> None:
+        candles = _build_trending_candles(90, step=0.00025, tf_ms=60_000)
+
+        class _FakeSettledOrder:
+            def __init__(self, status: str, pnl: float, amount: float, strategy_name: str, market_regime: str) -> None:
+                self.status = status
+                self.pnl = pnl
+                self.amount = amount
+                self.strategy_name = strategy_name
+                self.market_regime = market_regime
+                self.message = strategy_name
+
+        losses = [
+            _FakeSettledOrder("LOST", -25.0, 25.0, "EMA Trend Following", "STRONG_TREND")
+            for _ in range(8)
+        ]
+        engine = StrategySelectionEngine()
+        report = engine.select_strategy(
+            candles=candles,
+            current_regime=MarketRegime.STRONG_TREND,
+            auto_select=True,
+            orders=losses,
+        )
+        ema_mod = next(m for m in report.strategies if m.strategy_id == "ema_trend_following")
+        self.assertEqual(ema_mod.health_status, "DEGRADED")
+        self.assertEqual(ema_mod.empirical_settled_trades, 8)
+        self.assertEqual(ema_mod.regime_empirical_trades, 8)
+        self.assertLess(ema_mod.bayesian_expected_value, 0.0)
+        self.assertFalse(ema_mod.selected)
+        chosen = next(m for m in report.strategies if m.selected)
+        self.assertNotEqual(chosen.health_status, "DEGRADED")
+
 
 if __name__ == "__main__":
     unittest.main()

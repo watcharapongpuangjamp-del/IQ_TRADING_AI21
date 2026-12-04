@@ -1277,6 +1277,265 @@ class TradingEnginesUnitTest {
         assertEquals("OPEN", dao.trades["active_tracked_2"]?.status)
         assertEquals(1, dao.getOpenTradesOnce("local_trader").size)
     }
+
+    @Test
+    fun adaptiveStrategyLearning_bayesianShrinkage_rotatesAwayFromDegradedModule() {
+        val now = 1_700_000_000_000L
+        val strongBull = (0 until 90).map { i ->
+            val base = 1.0800 + i * 0.00018
+            com.example.model.Candle(
+                timestampMillis = now + i * 60_000L,
+                open = base - 0.00004,
+                high = base + 0.00012,
+                low = base - 0.00006,
+                close = base + 0.00009,
+                volume = 140.0 + i
+            )
+        }
+
+        // Feed 8 settled LOSS records for EMA Trend Following in STRONG_TREND so posterior EV turns negative
+        val losses = (1..8).map { idx ->
+            com.example.model.TradeRecord(
+                id = "loss_ema_$idx",
+                instrument = "EUR/USD",
+                timeframe = "1m",
+                direction = "CALL",
+                mode = "SIMULATION",
+                amount = 25.0,
+                status = "LOST",
+                pnl = -25.0,
+                strategyName = "EMA Trend Following",
+                marketRegime = "STRONG_TREND",
+                createdAtMillis = now + idx * 60_000L
+            )
+        }
+
+        val report = com.example.engine.LocalStrategySelectorEngine.evaluate(
+            candles = strongBull,
+            currentRegime = com.example.model.MarketRegime.STRONG_TREND,
+            settledTrades = losses,
+            autoSelect = true,
+            pinnedStrategyId = null
+        )
+
+        val emaModule = report.strategies.first { it.strategyId == "ema_trend_following" }
+        assertEquals(com.example.model.StrategyHealthStatus.DEGRADED, emaModule.healthStatus)
+        assertEquals(8, emaModule.empiricalSettledTrades)
+        assertEquals(8, emaModule.regimeEmpiricalTrades)
+        assertTrue("Bayesian EV must turn negative after 8 losses", emaModule.bayesianExpectedValue < 0.0)
+        assertFalse("Auto-selector must rotate away from DEGRADED module", emaModule.selected)
+        assertTrue(
+            "Selected strategy should be non-degraded",
+            report.strategies.first { it.selected }.healthStatus != com.example.model.StrategyHealthStatus.DEGRADED
+        )
+    }
+
+    @Test
+    fun hybridStrategyAndMlFusion_boostsAgreement_andBlocksDirectConflict() {
+        val now = 1_700_000_000_000L
+        val strongBull = (0 until 70).map { i ->
+            val base = 1.0800 + i * 0.00020
+            com.example.model.Candle(
+                timestampMillis = now + i * 60_000L,
+                open = base - 0.00003,
+                high = base + 0.00014,
+                low = base - 0.00005,
+                close = base + 0.00010,
+                volume = 180.0 + i
+            )
+        }
+        val strategy = StrategyConfig(name = "EMA Trend Following", minConfidence = 64)
+        val report = com.example.engine.LocalStrategySelectorEngine.evaluate(
+            candles = strongBull,
+            currentRegime = com.example.model.MarketRegime.STRONG_TREND,
+            settledTrades = emptyList(),
+            autoSelect = false,
+            pinnedStrategyId = "ema_trend_following"
+        )
+        val emaMod = report.strategies.first { it.strategyId == "ema_trend_following" }
+
+        val callMlSignal = com.example.model.SignalAnalysis(
+            instrument = "EUR/USD",
+            timeframe = "1m",
+            direction = TradeDirection.CALL,
+            calibratedProbability = 0.61,
+            confidenceScore = 72,
+            supportingEvidence = listOf("ML bullish"),
+            contradictingEvidence = emptyList(),
+            regime = com.example.model.MarketRegime.STRONG_TREND,
+            riskAssessment = "OK",
+            explanation = "ML CALL",
+            expiresAtMillis = now + 60_000L,
+            sourceLabel = "XGBoost Ensemble"
+        )
+        val agreed = com.example.engine.LocalStrategySelectorEngine.fuseStrategyAndMlSignal(
+            candles = strongBull,
+            strategy = strategy,
+            mlSignal = callMlSignal,
+            selectedModule = emaMod,
+            mtfReport = null
+        )
+        assertEquals(TradeDirection.CALL, agreed.direction)
+        assertTrue(agreed.confidenceScore >= 72)
+        assertTrue(agreed.calibratedProbability >= 0.61)
+
+        val conflictMlSignal = callMlSignal.copy(direction = TradeDirection.PUT)
+        val conflicted = com.example.engine.LocalStrategySelectorEngine.fuseStrategyAndMlSignal(
+            candles = strongBull,
+            strategy = strategy,
+            mlSignal = conflictMlSignal,
+            selectedModule = emaMod,
+            mtfReport = null
+        )
+        assertEquals(TradeDirection.NO_TRADE, conflicted.direction)
+    }
+
+    @Test
+    fun practiceAutoTradeGuard_enforcesPracticeLock_cooldown_exposure_andDefensiveScaling() {
+        val now = 1_700_001_000_000L
+        val policy = RiskPolicy(
+            maxTradeAmount = 100.0,
+            maxDailyLoss = 250.0,
+            maxConsecutiveLosses = 3,
+            maxDailyTrades = 20,
+            maxPortfolioExposure = 500.0,
+            cooldownMinutes = 15,
+            emergencyStopped = false,
+            autoTradeEnabled = true
+        )
+        val strategy = StrategyConfig(name = "EMA Trend Following", tradeAmount = 40.0, minConfidence = 64)
+        val goodSignal = com.example.model.SignalAnalysis(
+            instrument = "EUR/USD",
+            timeframe = "1m",
+            direction = TradeDirection.CALL,
+            calibratedProbability = 0.63,
+            confidenceScore = 75,
+            supportingEvidence = listOf("Aligned"),
+            contradictingEvidence = emptyList(),
+            regime = com.example.model.MarketRegime.STRONG_TREND,
+            riskAssessment = "OK",
+            explanation = "Ready",
+            expiresAtMillis = now + 60_000L
+        )
+        val dqValid = com.example.model.DataQualitySummary(valid = true, candleCount = 80)
+
+        // 1. Strict Practice/SIMULATION lock rejects LIVE mode
+        val liveBlocked = com.example.engine.PracticeAutoTradeGuard.evaluate(
+            isAuthenticated = true,
+            executionMode = ExecutionMode.LIVE,
+            riskPolicy = policy,
+            todaySummary = null,
+            openExposure = 0.0,
+            activeOpenTradesCount = 0,
+            unresolvedOrdersCount = 0,
+            replayActive = false,
+            isOrderInFlight = false,
+            dataQuality = dqValid,
+            strategy = strategy,
+            selectedModule = null,
+            signal = goodSignal,
+            mtfReport = null,
+            lastLossTimestampMillis = null,
+            lastAutoOrderAtMillis = 0L,
+            nowMillis = now
+        )
+        assertFalse(liveBlocked.shouldExecute)
+        assertEquals(com.example.model.AutoTradeGuardStatus.RISK_BLOCKED, liveBlocked.guardState.status)
+        assertFalse(liveBlocked.guardState.practiceLocked)
+
+        // 2. Active open trade caps concurrent exposure
+        val openBlocked = com.example.engine.PracticeAutoTradeGuard.evaluate(
+            isAuthenticated = true,
+            executionMode = ExecutionMode.SIMULATION,
+            riskPolicy = policy,
+            todaySummary = null,
+            openExposure = 40.0,
+            activeOpenTradesCount = 1,
+            unresolvedOrdersCount = 0,
+            replayActive = false,
+            isOrderInFlight = false,
+            dataQuality = dqValid,
+            strategy = strategy,
+            selectedModule = null,
+            signal = goodSignal,
+            mtfReport = null,
+            lastLossTimestampMillis = null,
+            lastAutoOrderAtMillis = 0L,
+            nowMillis = now
+        )
+        assertFalse(openBlocked.shouldExecute)
+        assertEquals(com.example.model.AutoTradeGuardStatus.COOLDOWN, openBlocked.guardState.status)
+
+        // 3. Inter-order spacing (45s) blocks rapid repeat execution
+        val spacingBlocked = com.example.engine.PracticeAutoTradeGuard.evaluate(
+            isAuthenticated = true,
+            executionMode = ExecutionMode.SIMULATION,
+            riskPolicy = policy,
+            todaySummary = null,
+            openExposure = 0.0,
+            activeOpenTradesCount = 0,
+            unresolvedOrdersCount = 0,
+            replayActive = false,
+            isOrderInFlight = false,
+            dataQuality = dqValid,
+            strategy = strategy,
+            selectedModule = null,
+            signal = goodSignal,
+            mtfReport = null,
+            lastLossTimestampMillis = null,
+            lastAutoOrderAtMillis = now - 10_000L,
+            nowMillis = now
+        )
+        assertFalse(spacingBlocked.shouldExecute)
+        assertTrue(spacingBlocked.guardState.cooldownRemainingSec >= 30L)
+
+        // 4. Calibrated probability floor (< 0.56) blocks weak signals
+        val lowProbBlocked = com.example.engine.PracticeAutoTradeGuard.evaluate(
+            isAuthenticated = true,
+            executionMode = ExecutionMode.SIMULATION,
+            riskPolicy = policy,
+            todaySummary = null,
+            openExposure = 0.0,
+            activeOpenTradesCount = 0,
+            unresolvedOrdersCount = 0,
+            replayActive = false,
+            isOrderInFlight = false,
+            dataQuality = dqValid,
+            strategy = strategy,
+            selectedModule = null,
+            signal = goodSignal.copy(calibratedProbability = 0.52),
+            mtfReport = null,
+            lastLossTimestampMillis = null,
+            lastAutoOrderAtMillis = 0L,
+            nowMillis = now
+        )
+        assertFalse(lowProbBlocked.shouldExecute)
+        assertEquals(com.example.model.AutoTradeGuardStatus.WAIT_SIGNAL, lowProbBlocked.guardState.status)
+
+        // 5. Defensive 50% stake scaling under HIGH_VOLATILITY while still ARMED when Risk allows
+        val highVolArmed = com.example.engine.PracticeAutoTradeGuard.evaluate(
+            isAuthenticated = true,
+            executionMode = ExecutionMode.SIMULATION,
+            riskPolicy = policy,
+            todaySummary = DailyPnLSummary(totalTrades = 2, wins = 2, losses = 0, netPnl = 30.0),
+            openExposure = 0.0,
+            activeOpenTradesCount = 0,
+            unresolvedOrdersCount = 0,
+            replayActive = false,
+            isOrderInFlight = false,
+            dataQuality = dqValid,
+            strategy = strategy,
+            selectedModule = null,
+            signal = goodSignal.copy(regime = com.example.model.MarketRegime.HIGH_VOLATILITY),
+            mtfReport = null,
+            lastLossTimestampMillis = null,
+            lastAutoOrderAtMillis = now - 60_000L,
+            nowMillis = now
+        )
+        assertTrue(highVolArmed.shouldExecute)
+        assertEquals(com.example.model.AutoTradeGuardStatus.ARMED, highVolArmed.guardState.status)
+        assertEquals(20.0, highVolArmed.guardState.recommendedStake, 1e-6)
+    }
 }
 
 private class InMemoryTradingDao : com.example.data.local.TradingDao {
