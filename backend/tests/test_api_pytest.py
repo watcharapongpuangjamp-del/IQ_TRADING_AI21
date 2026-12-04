@@ -57,6 +57,7 @@ def secured_client(tmp_path: Path):
         allow_live_trading=False,
         api_bearer_token="test-secret-token-12345",
         model_artifacts_dir=str(tmp_path / "models"),
+        hybrid_paper_database_path=str(tmp_path / "secured-hybrid-paper.sqlite3"),
     )
     app = create_app(custom_settings=settings)
 
