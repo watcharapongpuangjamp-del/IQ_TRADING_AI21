@@ -182,11 +182,25 @@ out-of-sample evaluation. A calibrated probability is not proof of profitable ex
 
 ## Isolated paper trading
 
-`PaperTradeSimulator` provides an in-memory lifecycle for simulated binary trades:
-submit a non-HOLD signal with an entry price, stake, payout and expiry, then settle only
-after the expiry timestamp using a supplied exit price. It calculates WIN/LOSS/DRAW and
-simulated PnL. It has no broker adapter, network calls or durable storage. It is a test
-harness, not evidence of execution quality or a substitute for a verified settlement feed.
+`PaperTradeSimulator` persists simulated binary-trade lifecycle state in a caller-selected
+local SQLite database (shared in-memory mode is used by default for isolated tests). It
+accepts non-HOLD signals, validates timestamps and monetary inputs, and settles only after
+expiry using a caller-supplied exit price. It calculates simulated WIN/LOSS/DRAW and PnL.
+It has no broker adapter, network calls or cloud storage.
+
+Each trade retains the originating `model_id` from its `AISignal` and an optional
+caller-supplied `strategy_id`. Existing SQLite ledgers are migrated additively when these
+columns are absent; historical rows remain intact and are grouped under `UNASSIGNED`.
+`performance()` returns overall metrics, while `performance_by(dimension)` supports
+`provider`, `asset_id`, `timeframe_seconds`, `model_id` and `strategy_id`.
+Unsupported grouping dimensions are rejected.
+
+Metrics are computed from the persisted trade sequence and include settled/open counts,
+wins/losses/draws, win rate, net PnL, profit factor, maximum absolute drawdown and
+expectancy. Drawdown is calculated from cumulative realized PnL starting at zero, so it is
+an absolute PnL drawdown rather than a percentage of account equity. Results are simulated
+from supplied exit prices, not authoritative broker settlements. Do not copy these outcomes
+into the training dataset as verified labels.
 
 
 ## Feature distribution drift monitor
