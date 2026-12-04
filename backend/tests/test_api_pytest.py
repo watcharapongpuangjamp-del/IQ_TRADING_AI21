@@ -25,6 +25,7 @@ def client(tmp_path: Path):
         allow_live_trading=False,
         api_bearer_token="",
         model_artifacts_dir=str(tmp_path / "models"),
+        hybrid_paper_database_path=str(tmp_path / "hybrid-paper.sqlite3"),
     )
     app = create_app(custom_settings=settings)
 
@@ -56,6 +57,7 @@ def secured_client(tmp_path: Path):
         allow_live_trading=False,
         api_bearer_token="test-secret-token-12345",
         model_artifacts_dir=str(tmp_path / "models"),
+        hybrid_paper_database_path=str(tmp_path / "secured-hybrid-paper.sqlite3"),
     )
     app = create_app(custom_settings=settings)
 
@@ -717,3 +719,31 @@ def test_latency_endpoints_require_bearer_token_when_configured(secured_client: 
         headers={"Authorization": "Bearer test-secret-token-12345"},
     )
     assert authorized.status_code == 200
+
+
+
+def test_hybrid_paper_performance_endpoint_isolated_and_read_only(client: TestClient) -> None:
+    response = client.get("/api/v1/hybrid/paper/performance")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["source"] == "LOCAL_SQLITE_PAPER_LEDGER"
+    assert payload["is_broker_data"] is False
+    assert payload["summary"]["trades"] == 0
+    assert payload["recent_trades"] == []
+    assert "model_id" in payload["breakdowns"]
+
+    # The dedicated paper endpoint must not expose or mutate legacy execution orders.
+    assert client.get("/api/v1/orders").json() == []
+
+
+def test_hybrid_paper_performance_endpoint_requires_bearer_when_configured(
+    secured_client: TestClient,
+) -> None:
+    unauthenticated = secured_client.get("/api/v1/hybrid/paper/performance")
+    assert unauthenticated.status_code == 401
+    authorized = secured_client.get(
+        "/api/v1/hybrid/paper/performance",
+        headers={"Authorization": "Bearer test-secret-token-12345"},
+    )
+    assert authorized.status_code == 200
+    assert authorized.json()["is_broker_data"] is False

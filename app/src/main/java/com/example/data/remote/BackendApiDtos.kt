@@ -1000,3 +1000,52 @@ data class IQAirResponseDto(
         detail = detail
     )
 }
+
+
+@JsonClass(generateAdapter = true)
+data class PaperPerformanceMetricsDto(
+    val trades: Int = 0,
+    val settled: Int = 0,
+    val open_trades: Int = 0,
+    val wins: Int = 0,
+    val losses: Int = 0,
+    val draws: Int = 0,
+    val win_rate: Double = 0.0,
+    val net_pnl: String = "0",
+    val profit_factor: Double? = null,
+    val profit_factor_unbounded: Boolean = false,
+    val max_drawdown: String = "0",
+    val expectancy_per_settled_trade: String = "0"
+)
+
+@JsonClass(generateAdapter = true)
+data class PaperTradeDto(
+    val trade_id: String,
+    val provider: String = "",
+    val asset_id: String = "",
+    val timeframe_seconds: Int = 0,
+    val direction: String = "",
+    val model_id: String? = null,
+    val strategy_id: String? = null,
+    val stake: String = "0",
+    val payout_percent: String = "0",
+    val entry_price: String = "0",
+    val opened_at: String = "",
+    val expires_at: String = "",
+    val status: String = "",
+    val exit_price: String? = null,
+    val settled_at: String? = null,
+    val outcome: String? = null,
+    val pnl: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class PaperPerformanceDashboardDto(
+    val generated_at: String = "",
+    val source: String = "",
+    val is_broker_data: Boolean = false,
+    val summary: PaperPerformanceMetricsDto = PaperPerformanceMetricsDto(),
+    val breakdowns: Map<String, Map<String, PaperPerformanceMetricsDto>> = emptyMap(),
+    val recent_trades: List<PaperTradeDto> = emptyList(),
+    val limitations: List<String> = emptyList()
+)
