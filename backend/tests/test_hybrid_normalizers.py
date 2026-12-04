@@ -1,14 +1,13 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from enum import Enum
 
 import pytest
 
-from app.hybrid.models import (
-    Candle, MarketKind, OrderLifecycle, OrderSnapshot, Payout, utc_from_epoch,
-)
+from app.hybrid.models import Candle, MarketKind, OrderLifecycle, Payout, utc_from_epoch
 from app.hybrid.normalizers import (
-    normalize_iq_core_candle, normalize_iqair_candle,
+    normalize_iq_core_asset, normalize_iq_core_candle, normalize_iqair_candle,
     normalize_iqair_position, normalize_iq_core_trade_result,
 )
 
@@ -29,14 +28,39 @@ def test_iqair_candle_normalization():
     assert candle.high == Decimal("1.4")
 
 
-def test_iq_core_candle_normalization_uses_explicit_utc():
+def test_iq_core_naive_candle_uses_configured_source_timezone():
     raw = SimpleNamespace(
-        from_time=datetime(2023, 11, 14, 22, 13, 20, tzinfo=timezone.utc),
+        from_time=datetime(2023, 11, 15, 5, 13, 20),
+        open=1, high=2, low=0.5, close=1.5, volume=3, bid=1.4, ask=1.6,
+    )
+    source_tz = timezone(timedelta(hours=7))
+    candle = normalize_iq_core_candle(
+        raw, asset_id="2", timeframe_seconds=60, naive_timezone=source_tz
+    )
+    assert candle.timestamp == datetime(2023, 11, 14, 22, 13, 20, tzinfo=timezone.utc)
+
+
+def test_iq_core_aware_candle_is_converted_to_utc():
+    raw = SimpleNamespace(
+        from_time=datetime(2023, 11, 14, 23, 13, 20, tzinfo=timezone(timedelta(hours=1))),
         open=1, high=2, low=0.5, close=1.5, volume=3, bid=1.4, ask=1.6,
     )
     candle = normalize_iq_core_candle(raw, asset_id="2", timeframe_seconds=60)
-    assert candle.timestamp == raw.from_time
-    assert candle.timestamp.tzinfo == timezone.utc
+    assert candle.timestamp == datetime(2023, 11, 14, 22, 13, 20, tzinfo=timezone.utc)
+
+
+def test_iq_core_asset_normalization():
+    class Kind(Enum):
+        BINARY = "binary-option"
+    raw = SimpleNamespace(
+        id=7, symbol="EURUSD", name="EUR/USD", type=[Kind.BINARY],
+        is_open=True, is_enabled=True,
+    )
+    asset = normalize_iq_core_asset(raw)
+    assert asset.provider_id == "7"
+    assert asset.symbol == "EURUSD"
+    assert asset.market_kind == MarketKind.BINARY
+    assert asset.is_open and asset.is_enabled
 
 
 def test_invalid_ohlc_is_rejected():
