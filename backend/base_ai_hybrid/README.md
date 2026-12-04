@@ -12,6 +12,7 @@ The upstream package source is imported as a dependency, not copied or merged. E
 - Connecting explicitly selects PRACTICE and verifies the broker-reported active account.
 - No REAL account selection method is exposed by either adapter.
 - Close/logout the active provider before selecting the other provider.
+- Important: the supplied iqair package uses module-level global session/balance state. Do not run this adapter concurrently in the same Python process with another independent iqair/IQOptionClient session. If the existing connector must remain active, isolate this adapter in a separate worker process until a shared session owner is designed.
 
 ## Implemented foundation
 - isolated provider adapters with lazy imports
