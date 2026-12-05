@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -33,6 +34,11 @@ def test_dashboard_returns_json_safe_summary_breakdowns_and_recent_rows(tmp_path
     report = PaperDashboardService().build(simulator, recent_limit=1)
     assert report["source"] == "LOCAL_SQLITE_PAPER_LEDGER"
     assert report["is_broker_data"] is False
+    generated_at = datetime.fromisoformat(report["generated_at"].replace("Z", "+00:00"))
+    assert generated_at.tzinfo is not None
+    assert generated_at.utcoffset() == timedelta(0)
+    # API payloads must remain strict JSON: no NaN or Infinity values.
+    json.dumps(report, allow_nan=False)
     assert report["summary"]["trades"] == 2
     assert report["summary"]["settled"] == 2
     assert report["summary"]["net_pnl"] == "-2"
