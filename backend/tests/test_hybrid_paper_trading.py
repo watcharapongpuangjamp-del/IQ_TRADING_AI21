@@ -88,7 +88,7 @@ def test_paper_performance_metrics_use_settled_trades_only(tmp_path):
 def test_performance_can_group_by_asset_model_and_strategy(tmp_path):
     simulator = PaperTradeSimulator(tmp_path / "grouped.sqlite3")
     first = submit(simulator, make_signal(asset="EURUSD", model="champion"), strategy="trend")
-    second = submit(simulator, make_signal(asset="GBPUSD", model="challenger"), strategy="mean-reversion")
+    second = submit(simulator, make_signal(SignalAction.PUT, asset="GBPUSD", model="challenger"), strategy="mean-reversion")
     simulator.settle(first.trade_id, exit_price=Decimal("1.1010"), observed_at=first.expires_at)
     simulator.settle(second.trade_id, exit_price=Decimal("1.1020"), observed_at=second.expires_at)
 
