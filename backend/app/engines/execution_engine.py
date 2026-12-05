@@ -382,6 +382,20 @@ class TradeExecutionEngine:
             .first()
         )
         if existing is not None:
+            # An idempotency key is bound to the original order parameters.
+            # Reusing it with a different payload must not silently replay an
+            # unrelated order result or conceal a caller-side order mutation.
+            same_request = (
+                existing.instrument == request.instrument
+                and existing.timeframe == request.timeframe
+                and existing.direction == request.direction.value
+                and existing.mode == request.mode.value
+                and abs(existing.amount - request.amount) < 1e-9
+            )
+            if not same_request:
+                raise ExecutionValidationError(
+                    "Idempotency key conflict: this key is already bound to a different order payload."
+                )
             if existing.lifecycle_state == OrderLifecycleState.UNKNOWN.value:
                 return self.to_order_response(
                     existing,
