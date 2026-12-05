@@ -17,12 +17,18 @@ def portfolio(**changes):
 
 
 def assess(engine=None, state=None, **kwargs):
-    return (engine or RiskEngine()).assess(
-        portfolio=state or portfolio(), provider="iq-core",
-        asset_id="76", timeframe_seconds=60, direction="CALL",
-        confidence=0.8, model_id="model-v1", payout_percent=D("80"),
-        **kwargs,
-    )
+    params = {
+        "portfolio": state or portfolio(),
+        "provider": "iq-core",
+        "asset_id": "76",
+        "timeframe_seconds": 60,
+        "direction": "CALL",
+        "confidence": 0.8,
+        "model_id": "model-v1",
+        "payout_percent": D("80"),
+    }
+    params.update(kwargs)
+    return (engine or RiskEngine()).assess(**params)
 
 
 def test_approves_stake_within_all_caps():
