@@ -430,6 +430,41 @@ def test_unknown_timeout_never_resubmits_and_blocks_new_orders_until_reconciled(
     assert next_order.json()["lifecycle_state"] == "SETTLED"
 
 
+def test_unexpected_post_dispatch_exception_is_unknown_and_never_resubmitted(client: TestClient, monkeypatch) -> None:
+    connector = client.app.state.connector
+    calls = {"count": 0}
+
+    async def ambiguous_submit(**kwargs):
+        calls["count"] += 1
+        # Simulate an adapter exception after the broker request may have left the process.
+        raise RuntimeError("adapter response parsing failed after dispatch")
+
+    monkeypatch.setattr(connector, "submit_order", ambiguous_submit)
+    payload = {
+        "instrument": "EUR/USD",
+        "timeframe": "1m",
+        "direction": "CALL",
+        "amount": 15.0,
+        "expiry_seconds": 60,
+        "mode": "SIMULATION",
+        "idempotency_key": "idem-ambiguous-exception-001",
+    }
+
+    first = client.post("/api/v1/orders", json=payload)
+    assert first.status_code == 200
+    body = first.json()
+    assert body["lifecycle_state"] == "UNKNOWN"
+    assert body["status"] == "UNKNOWN"
+    assert body["requires_reconciliation"] is True
+    assert "reconciliation required" in body["message"].lower()
+
+    replay = client.post("/api/v1/orders", json=payload)
+    assert replay.status_code == 200
+    assert replay.json()["order_id"] == body["order_id"]
+    assert replay.json()["lifecycle_state"] == "UNKNOWN"
+    assert calls["count"] == 1
+
+
 def test_pending_order_auto_reconciles_before_new_trade_without_double_counting(client: TestClient) -> None:
     policy = client.get("/api/v1/risk/policy").json()
     policy["cooldown_minutes"] = 0
