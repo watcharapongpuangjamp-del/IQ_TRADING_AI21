@@ -7,7 +7,7 @@ on:
       - 'backend/**'
       - '.github/workflows/backend-tests.yml'
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, 'feature/dual-terminal-command-console' ]
     paths:
       - 'backend/**'
       - '.github/workflows/backend-tests.yml'
