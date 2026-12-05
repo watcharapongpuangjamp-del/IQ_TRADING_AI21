@@ -80,6 +80,7 @@ class PaperPerformanceDtoTest {
 
         val report = requireNotNull(adapter.fromJson(json))
         assertEquals("LOCAL_SQLITE_PAPER_LEDGER", report.source)
+        assertEquals("2026-12-04T10:00:00+00:00", report.generated_at)
         assertFalse(report.is_broker_data)
         assertEquals(0.5, report.summary.win_rate, 0.000001)
         assertEquals(1.5, report.breakdowns["model_id"]?.get("champion-v1")?.profit_factor!!, 0.000001)
