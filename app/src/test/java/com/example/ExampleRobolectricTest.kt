@@ -409,16 +409,21 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("terminal_risk_settings_card").assertExists()
     composeTestRule.onNodeWithText("Risk Settings").assertExists()
 
-    composeTestRule.onNodeWithTag("risk_daily_loss_input").performScrollTo().performTextReplacement("180")
-    composeTestRule.onNodeWithTag("risk_max_drawdown_input").performScrollTo().performTextReplacement("260")
+    composeTestRule.onNodeWithTag("terminal_lazy_column")
+      .performScrollToNode(hasTestTag("risk_daily_loss_input"))
+    composeTestRule.onNodeWithTag("risk_daily_loss_input").performTextReplacement("180")
+    composeTestRule.onNodeWithTag("risk_max_drawdown_input").performTextReplacement("260")
     composeTestRule.onNodeWithTag("save_terminal_risk_settings_button").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
 
     composeTestRule.waitUntil(timeoutMillis = 8_000L) {
       org.robolectric.shadows.ShadowLooper.shadowMainLooper()
         .idleFor(200, java.util.concurrent.TimeUnit.MILLISECONDS)
       composeTestRule.onAllNodesWithTag("risk_settings_saved_banner").fetchSemanticsNodes().isNotEmpty()
     }
-    composeTestRule.onNodeWithTag("risk_settings_saved_banner").performScrollTo().assertExists()
+    composeTestRule.onNodeWithTag("terminal_lazy_column")
+      .performScrollToNode(hasTestTag("terminal_risk_settings_card"))
+    composeTestRule.onNodeWithTag("risk_settings_saved_banner").assertExists()
     composeTestRule.waitUntil(timeoutMillis = 5_000L) {
       org.robolectric.shadows.ShadowLooper.shadowMainLooper()
         .idleFor(200, java.util.concurrent.TimeUnit.MILLISECONDS)

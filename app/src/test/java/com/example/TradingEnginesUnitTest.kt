@@ -1731,13 +1731,21 @@ class TradingEnginesUnitTest {
         val json = com.example.engine.TradeJournalExporter.toJson(autoJournal)
         assertTrue(json.contains("\"execution_source\": \"AUTO_PRACTICE\""))
 
-        // Repository persistence round-trip for executionSource
-        val repo = com.example.data.repository.LocalTradingRepository(InMemoryTradingDao())
-        val saveRes = repo.createTrade(trades.first().copy(userId = "u_origin"))
+        // Repository persistence round-trip for executionSource & marketRegime DAO queries
+        val dao = InMemoryTradingDao()
+        val repo = com.example.data.repository.LocalTradingRepository(dao)
+        val saveRes = repo.createTrade(trades.first().copy(userId = "u_origin", marketRegime = "STRONG_TREND"))
         assertTrue(saveRes.isSuccess)
         val loaded = repo.observeTrades("u_origin").first()
         assertEquals(1, loaded.size)
         assertEquals(com.example.model.ExecutionSource.AUTO_PRACTICE.name, loaded.first().executionSource)
+        assertEquals("STRONG_TREND", loaded.first().marketRegime)
+
+        val regimeLoaded = repo.observeTradesByRegime("u_origin", "STRONG_TREND").first()
+        assertEquals(1, regimeLoaded.size)
+
+        val autoRegimeLoaded = repo.observeAutoTradesByRegime("u_origin", "STRONG_TREND").first()
+        assertEquals(1, autoRegimeLoaded.size)
     }
 }
 
@@ -1786,6 +1794,12 @@ private class InMemoryTradingDao : com.example.data.local.TradingDao {
 
     override fun observeLocalTrades(userId: String) =
         kotlinx.coroutines.flow.flowOf(trades.values.filter { it.userId == userId })
+
+    override fun observeTradesByRegime(userId: String, regime: String) =
+        kotlinx.coroutines.flow.flowOf(trades.values.filter { it.userId == userId && it.marketRegime == regime })
+
+    override fun observeAutoTradesByRegime(userId: String, regime: String) =
+        kotlinx.coroutines.flow.flowOf(trades.values.filter { it.userId == userId && it.executionSource == "AUTO_PRACTICE" && it.marketRegime == regime })
 
     override suspend fun getOpenTradesOnce(userId: String) =
         trades.values.filter { it.userId == userId && it.status == "OPEN" }

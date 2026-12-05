@@ -92,6 +92,12 @@ class LocalTradingRepository(
     fun observeTrades(userId: String): Flow<List<TradeRecord>> =
         tradingDao.observeLocalTrades(userId).map { list -> list.map { it.toDomain() } }
 
+    fun observeTradesByRegime(userId: String, regime: String): Flow<List<TradeRecord>> =
+        tradingDao.observeTradesByRegime(userId, regime).map { list -> list.map { it.toDomain() } }
+
+    fun observeAutoTradesByRegime(userId: String, regime: String): Flow<List<TradeRecord>> =
+        tradingDao.observeAutoTradesByRegime(userId, regime).map { list -> list.map { it.toDomain() } }
+
     fun observeDailySummaries(userId: String): Flow<List<DailyPnLSummary>> =
         tradingDao.observeDailySummaries(userId).map { list -> list.map { it.toDomain() } }
 
