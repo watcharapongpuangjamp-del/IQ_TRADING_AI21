@@ -2,12 +2,12 @@ name: Backend Tests
 
 on:
   push:
-    branches: [ main, master, 'feature/phase7-adaptive-latency-intelligence' ]
+    branches: [ main, master, 'feature/phase7-adaptive-latency-intelligence', 'feature/base-ai-hybrid-practice-modules' ]
     paths:
       - 'backend/**'
       - '.github/workflows/backend-tests.yml'
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, 'feature/dual-terminal-command-console' ]
     paths:
       - 'backend/**'
       - '.github/workflows/backend-tests.yml'

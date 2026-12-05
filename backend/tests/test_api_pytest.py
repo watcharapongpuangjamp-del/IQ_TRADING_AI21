@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
@@ -25,6 +26,7 @@ def client(tmp_path: Path):
         allow_live_trading=False,
         api_bearer_token="",
         model_artifacts_dir=str(tmp_path / "models"),
+        hybrid_paper_database_path=str(tmp_path / "hybrid-paper.sqlite3"),
     )
     app = create_app(custom_settings=settings)
 
@@ -56,6 +58,7 @@ def secured_client(tmp_path: Path):
         allow_live_trading=False,
         api_bearer_token="test-secret-token-12345",
         model_artifacts_dir=str(tmp_path / "models"),
+        hybrid_paper_database_path=str(tmp_path / "secured-hybrid-paper.sqlite3"),
     )
     app = create_app(custom_settings=settings)
 
@@ -269,6 +272,25 @@ def test_order_execution_and_idempotency(client: TestClient) -> None:
     assert replay.json()["order_id"] == first_data["order_id"]
 
 
+def test_idempotency_key_reuse_with_different_order_payload_is_rejected(client: TestClient) -> None:
+    payload = {
+        "instrument": "EUR/USD",
+        "timeframe": "1m",
+        "direction": "CALL",
+        "amount": 20.0,
+        "expiry_seconds": 60,
+        "mode": "SIMULATION",
+        "idempotency_key": "idem-payload-conflict-001",
+    }
+    first = client.post("/api/v1/orders", json=payload)
+    assert first.status_code == 200
+
+    conflicting = {**payload, "amount": 35.0}
+    replay = client.post("/api/v1/orders", json=conflicting)
+    assert replay.status_code == 400
+    assert "Idempotency key conflict" in replay.json()["detail"]
+
+
 def test_live_mode_is_locked_by_default(client: TestClient) -> None:
     mode_res = client.post("/api/v1/mode", json={"mode": "LIVE", "explicit_live_confirmation": True})
     assert mode_res.status_code == 403
@@ -425,6 +447,41 @@ def test_unknown_timeout_never_resubmits_and_blocks_new_orders_until_reconciled(
     )
     assert next_order.status_code == 200, next_order.text
     assert next_order.json()["lifecycle_state"] == "SETTLED"
+
+
+def test_unexpected_post_dispatch_exception_is_unknown_and_never_resubmitted(client: TestClient, monkeypatch) -> None:
+    connector = client.app.state.connector
+    calls = {"count": 0}
+
+    async def ambiguous_submit(**kwargs):
+        calls["count"] += 1
+        # Simulate an adapter exception after the broker request may have left the process.
+        raise RuntimeError("adapter response parsing failed after dispatch")
+
+    monkeypatch.setattr(connector, "submit_order", ambiguous_submit)
+    payload = {
+        "instrument": "EUR/USD",
+        "timeframe": "1m",
+        "direction": "CALL",
+        "amount": 15.0,
+        "expiry_seconds": 60,
+        "mode": "SIMULATION",
+        "idempotency_key": "idem-ambiguous-exception-001",
+    }
+
+    first = client.post("/api/v1/orders", json=payload)
+    assert first.status_code == 200
+    body = first.json()
+    assert body["lifecycle_state"] == "UNKNOWN"
+    assert body["status"] == "UNKNOWN"
+    assert body["requires_reconciliation"] is True
+    assert "reconciliation required" in body["message"].lower()
+
+    replay = client.post("/api/v1/orders", json=payload)
+    assert replay.status_code == 200
+    assert replay.json()["order_id"] == body["order_id"]
+    assert replay.json()["lifecycle_state"] == "UNKNOWN"
+    assert calls["count"] == 1
 
 
 def test_pending_order_auto_reconciles_before_new_trade_without_double_counting(client: TestClient) -> None:
@@ -717,3 +774,90 @@ def test_latency_endpoints_require_bearer_token_when_configured(secured_client: 
         headers={"Authorization": "Bearer test-secret-token-12345"},
     )
     assert authorized.status_code == 200
+
+
+
+def test_hybrid_paper_performance_endpoint_isolated_and_read_only(client: TestClient) -> None:
+    response = client.get("/api/v1/hybrid/paper/performance")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["source"] == "LOCAL_SQLITE_PAPER_LEDGER"
+    assert payload["is_broker_data"] is False
+    assert payload["summary"]["trades"] == 0
+    assert payload["recent_trades"] == []
+    assert "model_id" in payload["breakdowns"]
+
+    # Snapshot metadata must be present and timezone-aware UTC.
+    generated_at = datetime.fromisoformat(payload["generated_at"].replace("Z", "+00:00"))
+    assert generated_at.tzinfo is not None
+    assert generated_at.utcoffset() == timedelta(0)
+
+    # The endpoint enforces the documented recent-row bounds.
+    assert client.get(
+        "/api/v1/hybrid/paper/performance", params={"recent_limit": 1}
+    ).status_code == 200
+    assert client.get(
+        "/api/v1/hybrid/paper/performance", params={"recent_limit": 0}
+    ).status_code == 422
+    assert client.get(
+        "/api/v1/hybrid/paper/performance", params={"recent_limit": 201}
+    ).status_code == 422
+
+    # The dedicated paper endpoint must not expose or mutate legacy execution orders.
+    assert client.get("/api/v1/orders").json() == []
+
+
+def test_hybrid_paper_performance_endpoint_requires_bearer_when_configured(
+    secured_client: TestClient,
+) -> None:
+    unauthenticated = secured_client.get("/api/v1/hybrid/paper/performance")
+    assert unauthenticated.status_code == 401
+    authorized = secured_client.get(
+        "/api/v1/hybrid/paper/performance",
+        headers={"Authorization": "Bearer test-secret-token-12345"},
+    )
+    assert authorized.status_code == 200
+    assert authorized.json()["is_broker_data"] is False
+
+def test_reconciliation_keyerror_keeps_order_unknown_and_blocks_new_trades(client: TestClient, monkeypatch) -> None:
+    connector = client.app.state.connector
+    connector.queue_simulation_behavior("TIMEOUT", persistent_unknown=True)
+    payload = {
+        "instrument": "EUR/USD",
+        "timeframe": "1m",
+        "direction": "CALL",
+        "amount": 10.0,
+        "expiry_seconds": 60,
+        "mode": "SIMULATION",
+        "idempotency_key": "idem-keyerror-reconcile-001",
+    }
+    submitted = client.post("/api/v1/orders", json=payload)
+    assert submitted.status_code == 200
+    order = submitted.json()
+    assert order["lifecycle_state"] == "UNKNOWN"
+
+    async def missing_is_not_authoritative_absence(order_id: str, correlation_id=None):
+        raise KeyError(f"temporary lookup miss: {order_id}")
+
+    monkeypatch.setattr(connector, "reconcile_order", missing_is_not_authoritative_absence)
+    reconciled = client.post("/api/v1/trading/reconcile")
+    assert reconciled.status_code == 200
+    summary = reconciled.json()
+    assert summary["unknown_count"] == 1
+    assert summary["failed_count"] == 0
+
+    current = client.get(f"/api/v1/orders/{order['order_id']}").json()
+    assert current["lifecycle_state"] == "UNKNOWN"
+    assert current["status"] == "UNKNOWN"
+    assert current["requires_reconciliation"] is True
+
+    blocked = client.post(
+        "/api/v1/orders",
+        json={
+            **payload,
+            "direction": "PUT",
+            "idempotency_key": "idem-keyerror-new-order-blocked-002",
+        },
+    )
+    assert blocked.status_code == 400
+    assert "UNKNOWN" in blocked.json()["detail"]

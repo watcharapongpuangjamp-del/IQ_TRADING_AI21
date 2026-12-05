@@ -9,7 +9,7 @@ from typing import Dict, List
 
 from dataclasses import asdict, replace
 from pathlib import Path
-from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
@@ -83,6 +83,8 @@ from app.schemas import (
     TrainModelRequest,
 )
 from app.security import verify_bearer_token
+from app.hybrid.paper_dashboard import PaperDashboardService
+from app.hybrid.paper_trading import PaperTradeSimulator
 
 INSTRUMENT_PATTERN = re.compile(r"^[A-Za-z0-9/_-]{3,20}$")
 TIMEFRAME_PATTERN = re.compile(r"^(1m|5m|15m)$")
@@ -157,6 +159,11 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     application.state.replay_engine = replay_engine
     application.state.ml_inference = ml_inference
     application.state.execution_engine = execution_engine
+    paper_db_path = Path(settings.hybrid_paper_database_path).expanduser()
+    if str(paper_db_path) != ":memory:":
+        paper_db_path.parent.mkdir(parents=True, exist_ok=True)
+    application.state.hybrid_paper_simulator = PaperTradeSimulator(str(paper_db_path))
+    application.state.paper_dashboard_service = PaperDashboardService()
     if custom_settings is not None:
         application.dependency_overrides[get_settings] = lambda: custom_settings
 
@@ -399,6 +406,27 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "connector": row.connector,
             "account_mode": row.account_mode,
         } for row in rows]
+
+    @application.get(
+        "/api/v1/hybrid/paper/performance",
+        dependencies=[Depends(verify_bearer_token)],
+        tags=["Hybrid Paper Trading"],
+    )
+    async def get_hybrid_paper_performance(
+        request: Request,
+        recent_limit: int = Query(default=25, ge=1, le=200),
+    ) -> Dict[str, object]:
+        """Read-only metrics from the isolated local hybrid paper ledger."""
+        try:
+            return request.app.state.paper_dashboard_service.build(
+                request.app.state.hybrid_paper_simulator,
+                recent_limit=recent_limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
 
     @application.get("/api/v1/health", response_model=HealthResponse, tags=["System"])
     async def get_health(db: Session = Depends(get_db)) -> HealthResponse:

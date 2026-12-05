@@ -290,19 +290,6 @@ class TradeExecutionEngine:
             lookup_id = record.broker_order_id or record.order_id
             try:
                 res = await self._connector.reconcile_order(lookup_id, correlation_id=record.correlation_id)
-            except KeyError as exc:
-                record.retry_count += 1
-                record.error_detail = f"Not found at broker during reconciliation: {exc}"[:500]
-                record.status = TradeStatus.FAILED.value
-                record.reconciled_at = datetime.now(timezone.utc)
-                self._record_transition(
-                    db,
-                    record,
-                    OrderLifecycleState.FAILED,
-                    f"Reconciliation confirmed order absent on broker: {exc}",
-                )
-                failed_count += 1
-                continue
             except Exception as exc:
                 record.retry_count += 1
                 record.error_detail = f"Reconciliation error: {exc}"[:500]
@@ -382,6 +369,20 @@ class TradeExecutionEngine:
             .first()
         )
         if existing is not None:
+            # An idempotency key is bound to the original order parameters.
+            # Reusing it with a different payload must not silently replay an
+            # unrelated order result or conceal a caller-side order mutation.
+            same_request = (
+                existing.instrument == request.instrument
+                and existing.timeframe == request.timeframe
+                and existing.direction == request.direction.value
+                and existing.mode == request.mode.value
+                and abs(existing.amount - request.amount) < 1e-9
+            )
+            if not same_request:
+                raise ExecutionValidationError(
+                    "Idempotency key conflict: this key is already bound to a different order payload."
+                )
             if existing.lifecycle_state == OrderLifecycleState.UNKNOWN.value:
                 return self.to_order_response(
                     existing,
@@ -573,11 +574,19 @@ class TradeExecutionEngine:
                 message_override=f"Order status UNKNOWN after transport timeout — reconciliation required ({correlation_id}).",
             )
         except Exception as exc:
-            record.status = TradeStatus.FAILED.value
-            record.error_detail = f"Broker submission exception: {exc}"[:500]
-            self._record_transition(db, record, OrderLifecycleState.FAILED, record.error_detail)
+            # Once submit_order has been invoked, an unexpected transport/adapter
+            # exception cannot prove that the broker did not accept the order.
+            # Preserve the intent as UNKNOWN and require reconciliation; never
+            # classify an ambiguous post-dispatch failure as safely retryable.
+            record.status = TradeStatus.UNKNOWN.value
+            record.error_detail = f"Ambiguous broker submission exception: {type(exc).__name__}: {exc}"[:500]
+            self._record_transition(db, record, OrderLifecycleState.UNKNOWN, record.error_detail)
             db.commit()
-            raise ExecutionConnectorError(f"Order submission failed: {exc}") from exc
+            db.refresh(record)
+            return self.to_order_response(
+                record,
+                message_override=f"Order status UNKNOWN after broker submission exception — reconciliation required ({correlation_id}).",
+            )
 
         record.broker_order_id = connector_res.broker_order_id or connector_res.order_id
         record.entry_price = connector_res.entry_price or entry_estimate

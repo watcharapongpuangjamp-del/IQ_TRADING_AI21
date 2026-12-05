@@ -64,6 +64,7 @@ import com.example.model.RiskPolicy
 import com.example.model.StrategyConfig
 import com.example.security.SecureCredentialVault
 import com.example.ui.notifications.TradingNotificationHelper
+import com.example.ui.screens.PaperPerformanceScreen
 import com.example.ui.screens.PnLDashboardScreen
 import com.example.ui.screens.SettingsDocsScreen
 import com.example.ui.screens.StrategyRiskScreen
@@ -79,6 +80,7 @@ private object NavRoutes {
     const val TERMINAL = "terminal"
     const val STRATEGY = "strategy"
     const val PNL = "pnl"
+    const val PAPER_PERFORMANCE = "paper_performance"
     const val SETTINGS_DOCS = "settings_docs"
 }
 
@@ -111,6 +113,13 @@ private val NAV_ITEMS = listOf(
         selectedIcon = Icons.Rounded.Analytics,
         unselectedIcon = Icons.Outlined.Analytics,
         testTag = "nav_pnl"
+    ),
+    NavDestinationItem(
+        route = NavRoutes.PAPER_PERFORMANCE,
+        label = "AI Paper",
+        selectedIcon = Icons.Rounded.Analytics,
+        unselectedIcon = Icons.Outlined.Analytics,
+        testTag = "nav_paper_performance"
     ),
     NavDestinationItem(
         route = NavRoutes.SETTINGS_DOCS,
@@ -178,6 +187,8 @@ private fun LocalTradingShell(
     val selectedOrderEvents by viewModel.selectedOrderEvents.collectAsStateWithLifecycle()
     val analyticsModeFilter by viewModel.analyticsModeFilter.collectAsStateWithLifecycle()
     val performanceReport by viewModel.performanceReport.collectAsStateWithLifecycle()
+    val paperPerformanceState by viewModel.paperPerformanceState.collectAsStateWithLifecycle()
+    val isPaperPerformanceBusy by viewModel.isPaperPerformanceBusy.collectAsStateWithLifecycle()
     val backtestReport by viewModel.backtestReport.collectAsStateWithLifecycle()
     val isBacktestBusy by viewModel.isBacktestBusy.collectAsStateWithLifecycle()
     val diagnosticsReport by viewModel.diagnosticsReport.collectAsStateWithLifecycle()
@@ -375,6 +386,13 @@ private fun LocalTradingShell(
                                 backtestReport = backtestReport,
                                 isBacktestBusy = isBacktestBusy,
                                 onRunBacktest = viewModel::runWalkForwardBacktest
+                            )
+                        }
+                        composable(NavRoutes.PAPER_PERFORMANCE) {
+                            PaperPerformanceScreen(
+                                state = paperPerformanceState,
+                                isBusy = isPaperPerformanceBusy,
+                                onRefresh = viewModel::refreshPaperPerformance
                             )
                         }
                         composable(NavRoutes.PNL) {

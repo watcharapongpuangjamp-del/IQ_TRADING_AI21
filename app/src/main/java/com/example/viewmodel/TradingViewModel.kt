@@ -10,6 +10,7 @@ import com.example.data.broker.PracticeAccountState
 import com.example.data.broker.PracticeBrokerGateway
 import com.example.data.remote.MarketIntelligenceResponseDto
 import com.example.data.remote.OrderSubmitRequestDto
+import com.example.data.remote.PaperPerformanceDashboardDto
 import com.example.data.remote.ReplayEvaluationResponseDto
 import com.example.data.remote.TelegramNotifier
 import com.example.data.repository.LocalTradingRepository
@@ -229,6 +230,14 @@ class TradingViewModel(
             val settledOrAll = (state as? LocalUiState.Success)?.data.orEmpty()
             PerformanceAnalyticsEngine.buildReport(settledOrAll, filter)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), PerformanceAnalyticsReport())
+
+    private val _paperPerformanceState =
+        MutableStateFlow<LocalUiState<PaperPerformanceDashboardDto>>(LocalUiState.Loading)
+    val paperPerformanceState: StateFlow<LocalUiState<PaperPerformanceDashboardDto>> =
+        _paperPerformanceState.asStateFlow()
+
+    private val _isPaperPerformanceBusy = MutableStateFlow(false)
+    val isPaperPerformanceBusy: StateFlow<Boolean> = _isPaperPerformanceBusy.asStateFlow()
 
     private val _backtestReport = MutableStateFlow<BacktestReport?>(null)
     val backtestReport: StateFlow<BacktestReport?> = _backtestReport.asStateFlow()
@@ -1558,6 +1567,51 @@ class TradingViewModel(
     }
 
     // --- Phase 8: Performance Mode Filter, Backtesting & System Diagnostics ---
+
+    fun refreshPaperPerformance() {
+        viewModelScope.launch {
+            if (_isPaperPerformanceBusy.value) return@launch
+            _isPaperPerformanceBusy.value = true
+            try {
+                val baseUrl = integrationSettings.value.backendBaseUrl.trim()
+                if (!backendClient.isValidHttpUrl(baseUrl)) {
+                    _paperPerformanceState.value = LocalUiState.Error(
+                        "ยังไม่ได้ตั้งค่า FastAPI REST Base URL: ไปที่ Connect > Connect & SQLite > FastAPI REST Base URL แล้วบันทึกการตั้งค่า"
+                    )
+                    return@launch
+                }
+
+                _paperPerformanceState.value = LocalUiState.Loading
+                val result = backendClient.fetchPaperPerformance(
+                    baseUrl = baseUrl,
+                    bearerToken = credentialVault.getBackendToken(),
+                    recentLimit = 50
+                )
+                result.onSuccess { report ->
+                    if (report.is_broker_data) {
+                        _paperPerformanceState.value = LocalUiState.Error(
+                            "Backend ส่งข้อมูลที่ระบุว่าเป็น Broker Data มาใน Paper endpoint ระบบจึงปฏิเสธการแสดงผลเพื่อป้องกันการปะปนกับผลจำลอง"
+                        )
+                    } else {
+                        _paperPerformanceState.value = LocalUiState.Success(report)
+                    }
+                }.onFailure { error ->
+                    val detail = error.message.orEmpty()
+                    val httpCode = Regex("HTTP\\s+(\\d{3})", RegexOption.IGNORE_CASE)
+                        .find(detail)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    val message = when (httpCode) {
+                        401, 403 -> "Backend ปฏิเสธสิทธิ์ (HTTP $httpCode): ตรวจสอบ Backend Bearer Token ในหน้า Connect"
+                        404 -> "ไม่พบ Paper Performance API (HTTP 404): ตรวจสอบว่า Backend Deploy เวอร์ชันที่มี /api/v1/hybrid/paper/performance แล้ว"
+                        in 500..599 -> "Backend เกิดข้อผิดพลาด (HTTP $httpCode): ตรวจสอบ Log ของ FastAPI"
+                        else -> error.localizedMessage ?: "เชื่อมต่อ Paper Performance ไม่สำเร็จ ตรวจสอบ URL, เครือข่าย และ Backend"
+                    }
+                    _paperPerformanceState.value = LocalUiState.Error(message)
+                }
+            } finally {
+                _isPaperPerformanceBusy.value = false
+            }
+        }
+    }
 
     fun setAnalyticsModeFilter(mode: String) {
         _analyticsModeFilter.value = mode
