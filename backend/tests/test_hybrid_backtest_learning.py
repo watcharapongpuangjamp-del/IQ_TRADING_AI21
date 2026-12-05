@@ -37,7 +37,7 @@ def test_backtest_uses_future_expiry_candle_and_calculates_pnl():
         expiry_candles=1, stake=D("10"), payout_percent=D("80"), minimum_candles=20
     )).run(rows, AlwaysCall())
     assert result.metrics.trades == 5
-    assert result.metrics.wins == 4
+    assert result.metrics.wins == 5
     assert result.metrics.net_pnl == D("40.0")
     assert result.trades[0].signal_index == 19
     assert result.trades[0].expiry_index == 20
