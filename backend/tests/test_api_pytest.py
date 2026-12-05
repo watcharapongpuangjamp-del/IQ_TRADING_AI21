@@ -272,6 +272,25 @@ def test_order_execution_and_idempotency(client: TestClient) -> None:
     assert replay.json()["order_id"] == first_data["order_id"]
 
 
+def test_idempotency_key_reuse_with_different_order_payload_is_rejected(client: TestClient) -> None:
+    payload = {
+        "instrument": "EUR/USD",
+        "timeframe": "1m",
+        "direction": "CALL",
+        "amount": 20.0,
+        "expiry_seconds": 60,
+        "mode": "SIMULATION",
+        "idempotency_key": "idem-payload-conflict-001",
+    }
+    first = client.post("/api/v1/orders", json=payload)
+    assert first.status_code == 200
+
+    conflicting = {**payload, "amount": 35.0}
+    replay = client.post("/api/v1/orders", json=conflicting)
+    assert replay.status_code == 400
+    assert "Idempotency key conflict" in replay.json()["detail"]
+
+
 def test_live_mode_is_locked_by_default(client: TestClient) -> None:
     mode_res = client.post("/api/v1/mode", json={"mode": "LIVE", "explicit_live_confirmation": True})
     assert mode_res.status_code == 403
