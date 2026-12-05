@@ -732,6 +732,22 @@ def test_hybrid_paper_performance_endpoint_isolated_and_read_only(client: TestCl
     assert payload["recent_trades"] == []
     assert "model_id" in payload["breakdowns"]
 
+    # Snapshot metadata must be present and timezone-aware UTC.
+    generated_at = datetime.fromisoformat(payload["generated_at"].replace("Z", "+00:00"))
+    assert generated_at.tzinfo is not None
+    assert generated_at.utcoffset() == timedelta(0)
+
+    # The endpoint enforces the documented recent-row bounds.
+    assert client.get(
+        "/api/v1/hybrid/paper/performance", params={"recent_limit": 1}
+    ).status_code == 200
+    assert client.get(
+        "/api/v1/hybrid/paper/performance", params={"recent_limit": 0}
+    ).status_code == 422
+    assert client.get(
+        "/api/v1/hybrid/paper/performance", params={"recent_limit": 201}
+    ).status_code == 422
+
     # The dedicated paper endpoint must not expose or mutate legacy execution orders.
     assert client.get("/api/v1/orders").json() == []
 
