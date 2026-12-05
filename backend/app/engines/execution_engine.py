@@ -290,19 +290,6 @@ class TradeExecutionEngine:
             lookup_id = record.broker_order_id or record.order_id
             try:
                 res = await self._connector.reconcile_order(lookup_id, correlation_id=record.correlation_id)
-            except KeyError as exc:
-                record.retry_count += 1
-                record.error_detail = f"Not found at broker during reconciliation: {exc}"[:500]
-                record.status = TradeStatus.FAILED.value
-                record.reconciled_at = datetime.now(timezone.utc)
-                self._record_transition(
-                    db,
-                    record,
-                    OrderLifecycleState.FAILED,
-                    f"Reconciliation confirmed order absent on broker: {exc}",
-                )
-                failed_count += 1
-                continue
             except Exception as exc:
                 record.retry_count += 1
                 record.error_detail = f"Reconciliation error: {exc}"[:500]
