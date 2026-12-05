@@ -818,3 +818,46 @@ def test_hybrid_paper_performance_endpoint_requires_bearer_when_configured(
     )
     assert authorized.status_code == 200
     assert authorized.json()["is_broker_data"] is False
+
+def test_reconciliation_keyerror_keeps_order_unknown_and_blocks_new_trades(client: TestClient, monkeypatch) -> None:
+    connector = client.app.state.connector
+    connector.queue_simulation_behavior("TIMEOUT", persistent_unknown=True)
+    payload = {
+        "instrument": "EUR/USD",
+        "timeframe": "1m",
+        "direction": "CALL",
+        "amount": 10.0,
+        "expiry_seconds": 60,
+        "mode": "SIMULATION",
+        "idempotency_key": "idem-keyerror-reconcile-001",
+    }
+    submitted = client.post("/api/v1/orders", json=payload)
+    assert submitted.status_code == 200
+    order = submitted.json()
+    assert order["lifecycle_state"] == "UNKNOWN"
+
+    async def missing_is_not_authoritative_absence(order_id: str, correlation_id=None):
+        raise KeyError(f"temporary lookup miss: {order_id}")
+
+    monkeypatch.setattr(connector, "reconcile_order", missing_is_not_authoritative_absence)
+    reconciled = client.post("/api/v1/trading/reconcile")
+    assert reconciled.status_code == 200
+    summary = reconciled.json()
+    assert summary["unknown_count"] == 1
+    assert summary["failed_count"] == 0
+
+    current = client.get(f"/api/v1/orders/{order['order_id']}").json()
+    assert current["lifecycle_state"] == "UNKNOWN"
+    assert current["status"] == "UNKNOWN"
+    assert current["requires_reconciliation"] is True
+
+    blocked = client.post(
+        "/api/v1/orders",
+        json={
+            **payload,
+            "direction": "PUT",
+            "idempotency_key": "idem-keyerror-new-order-blocked-002",
+        },
+    )
+    assert blocked.status_code == 400
+    assert "UNKNOWN" in blocked.json()["detail"]
