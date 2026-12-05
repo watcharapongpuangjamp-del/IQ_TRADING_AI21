@@ -573,11 +573,19 @@ class TradeExecutionEngine:
                 message_override=f"Order status UNKNOWN after transport timeout — reconciliation required ({correlation_id}).",
             )
         except Exception as exc:
-            record.status = TradeStatus.FAILED.value
-            record.error_detail = f"Broker submission exception: {exc}"[:500]
-            self._record_transition(db, record, OrderLifecycleState.FAILED, record.error_detail)
+            # Once submit_order has been invoked, an unexpected transport/adapter
+            # exception cannot prove that the broker did not accept the order.
+            # Preserve the intent as UNKNOWN and require reconciliation; never
+            # classify an ambiguous post-dispatch failure as safely retryable.
+            record.status = TradeStatus.UNKNOWN.value
+            record.error_detail = f"Ambiguous broker submission exception: {type(exc).__name__}: {exc}"[:500]
+            self._record_transition(db, record, OrderLifecycleState.UNKNOWN, record.error_detail)
             db.commit()
-            raise ExecutionConnectorError(f"Order submission failed: {exc}") from exc
+            db.refresh(record)
+            return self.to_order_response(
+                record,
+                message_override=f"Order status UNKNOWN after broker submission exception — reconciliation required ({correlation_id}).",
+            )
 
         record.broker_order_id = connector_res.broker_order_id or connector_res.order_id
         record.entry_price = connector_res.entry_price or entry_estimate
