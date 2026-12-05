@@ -101,6 +101,26 @@ fun PaperPerformanceScreen(
             is LocalUiState.Success -> {
                 val report = state.data
                 item { SummaryCard(report.summary) }
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("แหล่งข้อมูล", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                report.source.ifBlank { "UNKNOWN_SOURCE" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                if (report.generated_at.isBlank()) "เวลา Snapshot: ไม่ระบุ" else "เวลา Snapshot (UTC): ${report.generated_at}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
 
                 val groupLabels = mapOf(
                     "model_id" to "Model Performance",
